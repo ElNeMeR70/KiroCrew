@@ -81,6 +81,7 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     _nothing_to_do,
     _refuse_unvouched_wake_reset,
     _reset_conversation,
+    _section_marker,
     _set_project,
     _suggest_followup,
 )
@@ -307,6 +308,15 @@ async def apply_session_directive_outcome(
         # parent's slot, so both inherit a surface they never opened. The tool
         # already answered "requested", so the refusal gets a row of its own,
         # worded for the person like the arm refusal's.
+        logger.warning(
+            "session directive REFUSED by the producer-provenance gate: %r on %r "
+            "(user-facing producer: %s). A cron, sub-agent, task-runner or "
+            "self-wake turn is refused here even with an open dashboard tab; "
+            "nothing was changed.",
+            kind,
+            session_key,
+            producer_is_user_facing,
+        )
         reason = refuse_user_origin_directive(session_key, kind)
         origin = _TURN_ORIGINS.get(producer_turn_actor, "something other than the user")
         _surface_arm_refusal(
@@ -428,6 +438,8 @@ async def apply_session_directive_outcome(
             result = await _apply_chat_rename(
                 state, slot, session_key, args, producer_turn_actor=producer_turn_actor
             )
+        elif kind == "section_marker":
+            result = await _section_marker(slot, session_key, args)
         elif kind == "suggest_followup":
             result = await _suggest_followup(state, slot, args)
         elif kind == "nothing_to_do":
@@ -545,6 +557,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import (  # noqa: F401
+        validation,
+    )
     from kiro_crew.autonudge import (  # noqa: F401
         APPROVAL_STALL_REASON,
         AUTONUDGE_STOP_REASON,
@@ -567,6 +582,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
+    )
+    from kiro_crew.security import (  # noqa: F401
+        redact_credentials,
+        redact_exfiltration_urls,
     )
 
 # This module is the facade of directive application: every name is reached through it
