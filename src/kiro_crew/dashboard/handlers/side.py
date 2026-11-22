@@ -80,6 +80,9 @@ _MAX_QUESTION_BYTES = 32_768
 # anyway. Bounds a wedged ``finally`` so a stop never hangs the request.
 _STOP_CLEANUP_TIMEOUT = 5.0
 
+#: The answer to a side question that reached its start after a Bot worker's chat was closed.
+_CLOSED_WORKER_NOTE = "This chat was closed, so the side question was not answered."
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -253,10 +256,16 @@ def _drain_side_queue(state: DashboardState, slot, run_id: str) -> None:
 
     ``run_id`` is identity-checked against the sidecar's current run so a stale
     task from a closed-and-reopened side can never dispatch onto the new state.
-    No-op when the side is closed, still busy, STOPPING, or the queue is empty.
+    No-op when the side is closed, still busy, STOPPING, or the queue is empty,
+    and on a Bot worker's slot that was closed.
     """
     side = slot._side
     if side is None or not side.open:
+        return
+    from kiro_crew.dashboard.crewmate_worktree_scope import is_closed_worker
+
+    if is_closed_worker(state, slot):
+        # Its close cleanup may be removing the folder this sidecar's session runs in.
         return
     if side.last_run_id != run_id or not side.is_complete or side.is_stopping:
         # ``is_stopping`` holds a deliberately-cancelled turn busy through the
@@ -521,7 +530,18 @@ async def _run_side_turn(
         # landing during an await would have the check run against the old
         # project and the spawn happen in the new one, loading a file the check
         # never saw. A change is picked up by the NEXT turn, whose binding then
-        # differs and cold-starts under its own derivation.
+        # differs and cold-starts under its own derivation. A Bot worker's close
+        # cleanup may be removing the folder the project names: wait it out first.
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        if not await settle_worker_project(state, slot):
+            logger.info(
+                "Side turn dropped: its Bot worker's chat was closed slot=%s run_id=%s",
+                slot.key,
+                run_id,
+            )
+            _broadcast(role="assistant", content=_CLOSED_WORKER_NOTE, is_error=True, final=True)
+            return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None
         # The READ_ONLY policy's classifier is the gateway's ONE live hook gate,
