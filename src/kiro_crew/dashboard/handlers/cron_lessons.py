@@ -305,6 +305,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         sk,
         "learn_add",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -873,6 +874,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         sk,
         "lessons.delete",
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1100,7 +1102,11 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
-        state, sk, "lessons.update", blocks_persisted_mode=is_incognito_transcript
+        state,
+        sk,
+        "lessons.update",
+        blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
