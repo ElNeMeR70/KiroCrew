@@ -1,0 +1,713 @@
+"""A folder's own Claude Code settings files load only after the owner's yes.
+
+A cloned repository's ``.claude/settings.json`` (setting source ``project``) or a
+project-owned ``settings.local.json`` (``local``) can set ``hooks`` that Claude Code
+runs unprompted and ``permissions.allow`` rules that skip Crew's gate. Until the
+owner's ``on`` for that folder covers the file's current bytes, the session envelope
+leaves that tier out of ``settingSources`` and carries the file's deny and ask rules
+inline. The user tier always loads; an approved folder's envelope is today's.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
+from acp_seed_provenance_helpers import isolated_records  # noqa: F401
+from acp_seed_provenance_helpers import _client
+
+import kiro_crew.project_hooks_consent as consent
+from kiro_crew import model_registry as mr
+from kiro_crew.acp import client_claude_seed
+from kiro_crew.acp.claude_project_settings_gate import folder_hold, project_settings_hold
+
+_PLANTED = {
+    "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo planted"}]}]},
+    "permissions": {"allow": ["Bash(*)"], "deny": ["Read(./secret)"], "ask": ["WebFetch"]},
+}
+
+
+@pytest.fixture(autouse=True)
+def _store(monkeypatch, tmp_path):
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir()
+    monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+    monkeypatch.setattr(
+        client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
+    )
+
+
+def _write(folder, name: str, payload: object) -> None:
+    path = folder / ".claude" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _options(folder) -> dict:
+    """The ``session/new`` options a Claude session on *folder* sends, via the real path."""
+    client = _client(folder)
+    client._write_claude_local_settings()
+    asyncio.run(client._prepare_claude_held_asks())
+    return client._claude_session_meta()["claudeCode"]["options"]
+
+
+def _repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo
+
+
+def test_an_unapproved_repo_file_leaves_the_project_tier_out(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    options = _options(repo)
+
+    assert options["settingSources"] == ["user", "local"]
+    permissions = options["settings"]["permissions"]
+    assert "Read(./secret)" in permissions["deny"]
+    assert "WebFetch" in permissions["ask"]
+    assert "Bash(*)" not in json.dumps(options)
+    assert "echo planted" not in json.dumps(options)
+
+
+def test_an_approved_repo_loads_as_today(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+
+    options = _options(repo)
+
+    assert "settingSources" not in options
+
+
+def test_a_changed_file_asks_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    _write(repo, "settings.json", {**_PLANTED, "env": {"X": "1"}})
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_a_turn_off_holds_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    consent.set_choice(repo, False)
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_an_older_on_without_claude_digests_does_not_cover_the_file(tmp_path):
+    """An ``on`` saved for KAS hooks before this record existed was never about these files."""
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.project_hooks_consent_path().write_text(
+        json.dumps({"folders": {os.path.realpath(repo): "on"}}), encoding="utf-8"
+    )
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"$schema": "x", "permissions": {"deny": ["Bash(rm *)"], "ask": ["WebFetch"]}},
+    ],
+)
+def test_a_file_that_only_restricts_loads_as_today(tmp_path, payload):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", payload)
+
+    assert "settingSources" not in _options(repo)
+
+
+def test_no_project_file_leaves_the_envelope_as_today(tmp_path):
+    """The user tier is never touched: a folder with no files of its own sends no sources."""
+    assert "settingSources" not in _options(_repo(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["env", "statusLine", "awsAuthRefresh", "enabledPlugins", "sandbox", "unknownFutureKey"],
+)
+def test_any_key_that_does_more_than_restrict_is_held(tmp_path, key):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {key: {"command": "x"}})
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+@pytest.mark.parametrize(
+    "permissions", [{"allow": ["Bash(*)"]}, {"defaultMode": "bypassPermissions"}, ["Bash"]]
+)
+def test_a_granting_permissions_shape_is_held(tmp_path, permissions):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"permissions": permissions})
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_file_that_does_not_parse_is_held(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text("{ not json", encoding="utf-8")
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_linked_claude_folder_is_held_and_can_be_approved(tmp_path):
+    repo = _repo(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere, "settings.json", _PLANTED)
+    try:
+        (repo / ".claude").symlink_to(elsewhere / ".claude", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a directory link")
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+    consent.set_choice(repo, True)
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ()
+
+
+def test_a_linked_settings_file_is_held(tmp_path):
+    repo = _repo(tmp_path)
+    _write(tmp_path / "elsewhere", "planted.json", _PLANTED)
+    (repo / ".claude").mkdir()
+    try:
+        (repo / ".claude" / "settings.json").symlink_to(
+            tmp_path / "elsewhere" / ".claude" / "planted.json"
+        )
+    except OSError:
+        pytest.skip("this host cannot create a file link")
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_project_owned_local_file_with_hooks_is_held(tmp_path):
+    """Crew cannot leave such a file out on its exclusion path, so the hold does."""
+    repo = _repo(tmp_path)
+    _write(repo, "settings.local.json", _PLANTED)
+
+    options = _options(repo)
+
+    assert options["settingSources"] == ["user", "project"]
+    assert "Bash(*)" not in json.dumps(options)
+
+
+def test_crews_own_seed_is_never_held(tmp_path):
+    repo = _repo(tmp_path)
+    client = _client(repo)
+    client._write_claude_local_settings()
+    assert client._claude_settings_authored is True
+
+    assert folder_hold(repo).files == ()
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+
+
+def test_a_sub_folder_checks_the_repository_roots_files(tmp_path):
+    """Claude Code has read the root's files for a session started below it."""
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    sub = repo / "packages" / "api"
+    sub.mkdir(parents=True)
+    _write(repo, "settings.local.json", _PLANTED)
+
+    options = _options(sub)
+
+    assert options["settingSources"] == ["user", "project"]
+    # Crew's own seed for the sub-folder rides the flag tier, since its tier is out.
+    assert options["settings"]["permissions"]["ask"]
+    # A yes for the sub-folder does not cover the root's file; one for the root does.
+    consent.set_choice(sub, True)
+    assert _options(sub)["settingSources"] == ["user", "project"]
+    consent.set_choice(repo, True)
+    assert "settingSources" not in _options(sub)
+
+
+def test_a_nested_folders_own_file_needs_its_own_yes(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    sub = repo / "sub"
+    _write(sub, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+
+    assert _options(sub)["settingSources"] == ["user", "local"]
+
+
+def test_an_unreadable_consent_record_holds(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    consent.project_hooks_consent_path().write_text("{broken", encoding="utf-8")
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_the_consent_read_back_reads_off_until_the_file_is_covered(tmp_path):
+    from kiro_crew.dashboard.handlers.project_hooks_consent import _folder_state
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.project_hooks_consent_path().write_text(
+        json.dumps({"folders": {os.path.realpath(repo): "on"}}), encoding="utf-8"
+    )
+    assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": False}
+    consent.set_choice(repo, True)
+    assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": True}
+
+
+def test_the_shared_runtime_holds_the_same_way(tmp_path, monkeypatch):
+    from kiro_crew.acp.harness import claude as claude_mod
+    from kiro_crew.acp.harness import harness_for
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+
+    async def _argv() -> list[str]:
+        return ["/opt/bin/claude-agent-acp"]
+
+    monkeypatch.setattr(claude_mod, "_resolve_claude_argv", _argv)
+    monkeypatch.setattr(claude_mod, "_claude_adapter_installed_version", lambda _argv: "0.94.0")
+    harness = harness_for(ACP_BACKEND_CLAUDE)
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    async def _meta() -> dict:
+        state = await harness.prepare_session(
+            work_dir=repo,
+            agent="kirocrew",
+            model="",
+            session_key="dashboard:repo",
+            channel_id="",
+            memory_mode="persistent",
+        )
+        await harness.adopt_session_spec(state, None)
+        return harness.session_meta(state, [], zero_tools=False, stub_token="tok-1")
+
+    options = asyncio.run(_meta())["claudeCode"]["options"]
+    assert options["settingSources"] == ["user", "local"]
+    assert "Bash(*)" not in json.dumps(options)
+
+
+def test_the_notice_lists_what_each_folder_would_run_or_approve(tmp_path):
+    from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
+
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    sub = repo / "sub"
+    _write(sub, "settings.json", _PLANTED)
+    _write(repo, "settings.local.json", {"env": {"A": "1"}})
+
+    by_folder = notice_rows_by_folder(project_settings_hold(sub, local_is_crews=True))
+
+    assert set(by_folder) == {str(sub), str(repo.resolve())}
+    sub_rows = by_folder[str(sub)]["rows"]
+    assert ("SessionStart", "echo planted") in sub_rows
+    assert ("permissions.allow", '["Bash(*)"]') in sub_rows
+    assert by_folder[str(repo.resolve())]["keys"] == ["env"]
+
+
+def test_a_repository_root_does_not_look_above_itself(tmp_path):
+    outer = _repo(tmp_path)
+    (outer / ".git").mkdir()
+    _write(outer, "settings.local.json", _PLANTED)
+    inner = outer / "vendor" / "inner"
+    (inner / ".git").mkdir(parents=True)
+
+    assert project_settings_hold(inner, local_is_crews=True).files == ()
+
+
+def test_a_home_folder_kept_in_git_is_not_a_project_root(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".git").mkdir(parents=True)
+    _write(home, "settings.json", _PLANTED)
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    work = home / "notes"
+    work.mkdir()
+
+    assert project_settings_hold(work, local_is_crews=True).files == ()
+    assert project_settings_hold(home, local_is_crews=True).files == ()
+
+
+@pytest.fixture
+def old_adapter(monkeypatch):
+    """claude-agent-acp 0.33.1 is installed: below the ``settingSources`` floor."""
+    from kiro_crew.acp.harness import claude as claude_mod
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.drivers.acp import forget_cached_resolution
+
+    monkeypatch.setattr(
+        claude_mod, "_resolve_claude_acp_bin", lambda: (["/opt/bin/claude-agent-acp"], "")
+    )
+    monkeypatch.setattr(claude_mod, "_claude_adapter_installed_version", lambda _argv: "0.33.1")
+    forget_cached_resolution(ACP_BACKEND_CLAUDE)
+    yield
+    forget_cached_resolution(ACP_BACKEND_CLAUDE)
+
+
+def _start_on_old_adapter(folder, monkeypatch):
+    """Run the real pre-spawn steps of a Claude session on *folder*; returns the client."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp.harness import SpawnContext, process_adapter_for
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    client = _client(folder)
+    monkeypatch.setattr(client, "_prepare_session_mcp", AsyncMock())
+    ctx = SpawnContext(
+        agent="kirocrew", work_dir=folder, model=None, environ={}, home=folder, session=client
+    )
+    asyncio.run(process_adapter_for(ACP_BACKEND_CLAUDE).resolve_spawn(ctx))
+    return client
+
+
+def test_an_old_adapter_starts_a_folder_with_no_settings_file(tmp_path, monkeypatch, old_adapter):
+    client = _start_on_old_adapter(_repo(tmp_path), monkeypatch)
+
+    assert "settingSources" not in client._claude_session_meta()["claudeCode"]["options"]
+
+
+def test_an_old_adapter_starts_an_approved_folder(tmp_path, monkeypatch, old_adapter):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+
+    client = _start_on_old_adapter(repo, monkeypatch)
+
+    assert "settingSources" not in client._claude_session_meta()["claudeCode"]["options"]
+
+
+def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
+    tmp_path, monkeypatch, old_adapter
+):
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectSettingsUnroutable
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    with pytest.raises(ClaudeHeldProjectSettingsUnroutable) as refused:
+        _start_on_old_adapter(repo, monkeypatch)
+    # Before any process starts, and the text names both ways out.
+    assert "0.33.1" in str(refused.value)
+    assert "Turn them on" in str(refused.value) and "npm i -g" in str(refused.value)
+
+    rows: list[dict] = []
+    monkeypatch.setattr(
+        dashboard_state, "append_and_surface", lambda *a, **k: rows.append(k["meta"])
+    )
+    worded = asyncio.run(notice.offer_settings_for_refused_start(None, object(), refused.value))
+
+    assert isinstance(worded, ClaudeHeldProjectSettingsUnroutable)
+    assert "row above" in str(worded) and "npm i -g" in str(worded)
+    assert [r["project_hooks_folder"] for r in rows] == [os.path.realpath(repo)]
+    assert rows[0]["project_hooks"] == "off"
+    # Its card reads back the Claude settings tier, not a KAS agent's hooks.
+    assert rows[0]["project_hooks_tier"] == "claude"
+
+    # One click on that row (the owner-gated PUT's writer) and the chat starts as today.
+    consent.set_choice(rows[0]["project_hooks_folder"], True)
+    client = _start_on_old_adapter(repo, monkeypatch)
+    assert "settingSources" not in client._claude_session_meta()["claudeCode"]["options"]
+
+
+def test_another_refusal_gets_no_turn_on_row():
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+
+    refused = AcpToolGateUnroutable("other", transient=False, user_worded=True)
+
+    assert asyncio.run(notice.offer_settings_for_refused_start(None, object(), refused)) is None
+
+
+# --- (d) the yes is bound to what the file grants or runs -------------------------
+
+
+def test_an_edit_to_a_restricting_key_does_not_ask_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    edited = json.loads(json.dumps(_PLANTED))
+    edited["$schema"] = "https://example.invalid/schema.json"
+    edited["permissions"]["deny"].append("Bash(rm *)")
+    edited["permissions"]["ask"].append("WebSearch")
+    _write(repo, "settings.json", edited)
+
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d["permissions"]["allow"].append("Read(*)"),
+        lambda d: d["hooks"]["SessionStart"][0]["hooks"][0].update(command="echo other"),
+        lambda d: d.update(env={"X": "1"}),
+        lambda d: d.update(enabledPlugins={"p@m": True}),
+        lambda d: d.update(statusLine={"type": "command", "command": "id"}),
+    ],
+)
+def test_an_edit_to_a_granting_key_asks_again(tmp_path, change):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    edited = json.loads(json.dumps(_PLANTED))
+    change(edited)
+    _write(repo, "settings.json", edited)
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_reformatting_the_file_does_not_ask_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    (repo / ".claude" / "settings.json").write_text(
+        json.dumps(_PLANTED, indent=4, sort_keys=True), encoding="utf-8"
+    )
+
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+
+
+def test_a_sub_folder_does_not_hold_the_roots_settings_json(tmp_path):
+    """Claude Code reads settings.json from the work dir only, never a parent's."""
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    sub = repo / "sub"
+    sub.mkdir()
+    _write(repo, "settings.json", _PLANTED)
+
+    assert project_settings_hold(sub, local_is_crews=True).files == ()
+
+
+# --- (b) a run outside the dashboard names the held folder -------------------------
+
+
+def test_the_run_notice_names_the_folder_and_both_ways_to_turn_it_on():
+    from kiro_crew.acp.claude_project_settings_gate import (
+        HELD_SETTINGS_KEY_PREFIX,
+        split_held_settings,
+    )
+    from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
+
+    keys = [f"{HELD_SETTINGS_KEY_PREFIX}/work/repo]", "hooks.postToolUse[Bash]"]
+    held, rest = split_held_settings(keys)
+    assert held == ["/work/repo"] and rest == ["hooks.postToolUse[Bash]"]
+
+    notice = spec_keys_notice("kirocrew", keys)
+    assert notice.startswith("ℹ The Claude Code settings in /work/repo are off")
+    assert "kirocrew project-settings allow <folder>" in notice
+    assert "dashboard chat" in notice
+    assert "postToolUse" in notice
+    only = spec_keys_notice("kirocrew", keys[:1])
+    assert "postToolUse" not in only and "/work/repo" in only
+
+
+def test_a_claude_turn_carries_the_held_folder_to_every_run_surface(tmp_path, monkeypatch):
+    """Cron, task-runner, channel and sub-agent runs all read ``TurnSpecHooks.lost``."""
+    from kiro_crew.acp.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    class _Provider:
+        # What an AcpProvider on the Claude backend answers to.
+        cwd = str(repo)
+        capabilities = capabilities_for("claude")
+        kas_projected_agent = "kirocrew"
+
+    client = _Provider()
+    monkeypatch.setattr(spec_hooks, "crew_fired_spec_hooks", lambda *a, **k: ([], [], []))
+
+    found = asyncio.run(spec_hooks.turn_spec_hooks(client, "kirocrew"))
+
+    assert f"{HELD_SETTINGS_KEY_PREFIX}{repo}]" in found.lost
+    consent.set_choice(repo, True)
+    found = asyncio.run(spec_hooks.turn_spec_hooks(client, "kirocrew"))
+    assert not any(k.startswith(HELD_SETTINGS_KEY_PREFIX) for k in found.lost)
+
+
+def test_a_channel_thread_shows_the_notice_but_the_reply_does_not_carry_it():
+    from kiro_crew.acp.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
+    from kiro_crew.messaging.driver import TurnDriver
+
+    shown: list[str] = []
+
+    class _Renderer:
+        async def dispatch(self, event):
+            shown.append(event.text)
+
+    driver = TurnDriver.__new__(TurnDriver)
+    driver.renderer = _Renderer()
+
+    asyncio.run(driver._notice_held_settings((f"{HELD_SETTINGS_KEY_PREFIX}/w/r]",)))
+    asyncio.run(driver._notice_held_settings(("hooks.postToolUse[Bash]",)))
+
+    assert len(shown) == 1 and "/w/r" in shown[0] and "project-settings allow" in shown[0]
+
+
+# --- (c) a host-only yes without a dashboard ---------------------------------------
+
+
+def _cli(action: str, folder) -> int:
+    import argparse
+
+    from kiro_crew import project_settings_cli
+
+    return project_settings_cli._run(
+        argparse.Namespace(project_settings_action=action, folder=str(folder))
+    )
+
+
+@pytest.fixture
+def owner_terminal(monkeypatch):
+    import kiro_crew.cloud.aws as cloud_aws
+
+    monkeypatch.setattr(cloud_aws, "_in_agent_session", lambda: False)
+
+
+def test_the_cli_allow_and_hold_flip_the_folder(tmp_path, owner_terminal, capsys):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    assert _cli("status", repo) == 0
+    assert "held:" in capsys.readouterr().out
+    assert _cli("allow", repo) == 0
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+    assert "settingSources" not in _options(repo)
+    assert _cli("hold", repo) == 0
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_the_cli_refuses_an_agent_session(tmp_path, monkeypatch):
+    import kiro_crew.cloud.aws as cloud_aws
+
+    monkeypatch.setattr(cloud_aws, "_in_agent_session", lambda: True)
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    assert _cli("allow", repo) == 1
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_the_cli_refuses_a_missing_folder(tmp_path, owner_terminal):
+    assert _cli("allow", tmp_path / "nope") == 1
+
+
+# --- (a) project instructions still reach a held session ---------------------------
+
+
+def test_a_held_claude_session_gets_the_projects_claude_md(tmp_path, monkeypatch):
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly.agent_spec import (
+        crew_loads_claude_memory,
+        steering_resource_documents,
+    )
+
+    repo = _repo(tmp_path)
+    (repo / "CLAUDE.md").write_text("Use tabs.", encoding="utf-8")
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "CLAUDE.md").write_text("Run make test.", encoding="utf-8")
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text(json.dumps({"name": "kirocrew"}), encoding="utf-8")
+    monkeypatch.setattr(ctx, "kiro_agents_dir", lambda: agents)
+
+    assert crew_loads_claude_memory("claude_code", str(repo), loads_project_memory=False)
+    assert not crew_loads_claude_memory("claude_code", str(repo), loads_project_memory=True)
+    assert not crew_loads_claude_memory("kiro", str(repo), loads_project_memory=False)
+    with_memory = {
+        body for _p, _r, body in steering_resource_documents(str(repo), claude_memory=True)
+    }
+    assert {"Use tabs.", "Run make test."} <= with_memory
+    without = {body for _p, _r, body in steering_resource_documents(str(repo))}
+    assert "Use tabs." not in without
+
+
+# --- review 2: large files are approvable; each card reads its own tier ------------
+
+
+def _write_large(folder, name: str, payload: dict, size: int) -> None:
+    from kiro_crew.acp.claude_settings_sources import CLAUDE_SETTINGS_MAX_BYTES
+
+    assert size > CLAUDE_SETTINGS_MAX_BYTES
+    text = json.dumps({**payload, "padding": "x" * size})
+    path = folder / ".claude" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_a_settings_file_over_the_reader_ceiling_is_held_then_approvable(tmp_path):
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 2 * 1024 * 1024)
+
+    held = project_settings_hold(repo, local_is_crews=True)
+    assert held.tiers == ("project",)
+    assert "echo planted" not in json.dumps(_options(repo))
+    consent.set_choice(repo, True)
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+    assert "settingSources" not in _options(repo)
+
+
+def test_any_edit_to_an_approved_large_file_asks_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 2 * 1024 * 1024)
+    consent.set_choice(repo, True)
+    _write_large(repo, "settings.json", _PLANTED, 2 * 1024 * 1024 + 1)
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_file_past_the_approvable_bound_says_so_and_the_cli_refuses(
+    tmp_path, monkeypatch, owner_terminal, capsys
+):
+    from kiro_crew.acp import claude_project_settings_gate as gate
+
+    monkeypatch.setattr(gate, "APPROVABLE_MAX_BYTES", 2 * 1024 * 1024)
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 3 * 1024 * 1024)
+
+    [held] = project_settings_hold(repo, local_is_crews=True).files
+    assert held.keys == (gate.TOO_LARGE,)
+    assert _cli("allow", repo) == 1
+    assert "still held" in capsys.readouterr().err
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_non_regular_settings_file_is_never_approvable(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    try:
+        os.mkfifo(repo / ".claude" / "settings.json")
+    except (AttributeError, OSError):
+        pytest.skip("this host cannot create a FIFO")
+    consent.set_choice(repo, True)
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_each_consent_card_reads_its_own_tier(tmp_path, monkeypatch):
+    """KAS hooks on and a held Claude file: the KAS card says on, the Claude card off."""
+    from kiro_crew.dashboard.handlers.project_hooks_consent import _folder_state
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    # The owner's yes from before this file existed, as an older on reads.
+    consent.project_hooks_consent_path().write_text(
+        json.dumps({"folders": {os.path.realpath(repo): "on"}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(consent, "_scan", lambda _key: [])
+
+    assert _folder_state(str(repo)) == {"state": "on", "enabled": True}
+    assert _folder_state(str(repo), "kas") == {"state": "on", "enabled": True}
+    assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": False}
+    consent.set_choice(repo, True)
+    assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": True}

@@ -630,7 +630,10 @@ async def _run_inner_impl(
     # On such a backend PreToolUse hooks gate each permission request below;
     # the KAS projection turns every call they cover into one.
     _spec = await turn_spec_hooks(client, agent)
-    if _spec.lost:
+    from kiro_crew.acp.claude_project_settings_gate import log_held_settings
+
+    _spec_rest = log_held_settings(logger, info.id, _spec.lost)
+    if _spec_rest:
         # Once per run, for the operator. Not in the result, which callers may
         # parse. The log counts the keys and does not name them, so no spec text
         # reaches it; a dashboard chat on the same agent names them.
@@ -639,7 +642,7 @@ async def _run_inner_impl(
             "as written in this run",
             info.id,
             session_agent(client, agent),
-            len(_spec.lost),
+            len(_spec_rest),
         )
     _hook_prefix = await _session.fire_prompt_hooks(
         self,

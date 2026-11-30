@@ -1,7 +1,8 @@
 """Dashboard handler for the owner's per-folder project-hooks choice.
 
 ``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool}`` records
-whether a KAS session in *folder* runs a folder agent's own ``hooks``
+whether a KAS session in *folder* runs a folder agent's own ``hooks``, and
+whether a Claude session loads the folder's own ``.claude`` settings files
 (``kiro_crew.project_hooks_consent``). ``GET /api/project-hooks/consent?folder=``
 reads one folder's current state back, read-only. Both are OWNER-gated, the same
 gate the other consent records use: a Slack-allow-listed non-owner authenticates
@@ -63,19 +64,40 @@ def _folder_param_ok(folder: object) -> TypeGuard[str]:
     )
 
 
-def _folder_state(folder: str) -> dict | None:
+#: ``?tier=`` of the read-back: what the card's row is about. ``kas`` (the default) is
+#: a KAS folder agent's own hooks; ``claude`` is the folder's own Claude Code settings.
+_TIERS = frozenset({"kas", "claude"})
+
+
+def _claude_settings_load(folder: str) -> bool:
+    """Whether every Claude settings file of *folder* itself loads: none is held."""
+    from kiro_crew.acp.claude_project_settings_gate import folder_hold
+
+    key = project_hooks_consent.folder_key(folder)
+    return not any(
+        project_hooks_consent.folder_key(f.folder) == key for f in folder_hold(folder).files
+    )
+
+
+def _folder_state(folder: str, tier: str = "kas") -> dict | None:
     """``{"state", "enabled"}`` for one folder, or ``None`` when it is not a directory.
 
     ``state`` is the owner's Crew choice (``on``, ``off``, or ``unset``; a record
-    that cannot be read is ``off``) and ``enabled`` whether the hooks run now
-    (kiro-cli's trust included). Only these two values: no other folder, path or
-    record content. Read-only, and any failure reads as off.
+    that cannot be read is ``off``). ``enabled`` is whether *tier*'s part runs now:
+    for ``kas`` a folder agent's own hooks (kiro-cli's trust included), for
+    ``claude`` the folder's own Claude Code settings files (true when none is held).
+    Each card reads its own tier, so one tier never shows the other's state. Only
+    these two values: no other folder, path or record content. Read-only, and any
+    failure reads as off.
     """
     if project_hooks_consent.folder_key(folder) is None:
         return None
     try:
         choice = project_hooks_consent.crew_choice(folder)
-        enabled, _source = project_hooks_consent.hooks_enabled(folder)
+        if tier == "claude":
+            enabled = _claude_settings_load(folder)
+        else:
+            enabled, _source = project_hooks_consent.hooks_enabled(folder)
     except Exception:  # noqa: BLE001 - fail closed: an unread state is off
         logger.debug("could not read the project-hooks choice", exc_info=True)
         return {"state": "off", "enabled": False}
@@ -99,11 +121,16 @@ async def api_project_hooks_consent_get(request: web.Request) -> web.Response:
         await asyncio.to_thread(_audit, caller=caller, outcome="denied", detail="non-owner read")
         return _owner_denial_response(request, "dashboard owner required", _CODE_OWNER_REQUIRED)
     folder = request.query.get("folder")
-    if not _folder_param_ok(folder):
+    tier = request.query.get("tier") or "kas"
+    if not _folder_param_ok(folder) or tier not in _TIERS:
         return web.json_response(
-            {"error": "folder must be an absolute path", "code": _CODE_INVALID_BODY}, status=400
+            {
+                "error": "folder must be an absolute path and tier kas or claude",
+                "code": _CODE_INVALID_BODY,
+            },
+            status=400,
         )
-    found = await asyncio.to_thread(_folder_state, folder)
+    found = await asyncio.to_thread(_folder_state, folder, tier)
     if found is None:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400

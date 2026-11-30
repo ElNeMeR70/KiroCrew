@@ -701,8 +701,10 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       put('/api/project-hooks/consent', { folder, enabled }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
-    getProjectHooksConsent: (folder: string) =>
-      get(`/api/project-hooks/consent?folder=${encodeURIComponent(folder)}`).then(j) as Promise<{
+    getProjectHooksConsent: (folder: string, tier: 'kas' | 'claude' = 'kas') =>
+      get(
+        `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}${tier === 'claude' ? '&tier=claude' : ''}`,
+      ).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean
       }>,

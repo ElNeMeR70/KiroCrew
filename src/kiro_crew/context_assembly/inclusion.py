@@ -402,8 +402,17 @@ def steering_resources_part(
     reads_agents_md = _agent_spec.harness_reads_agents_md(
         provider_type, project, loads_project_memory=loads_project_memory
     )
+    # A Claude session that leaves the project setting source out does not load the
+    # project's CLAUDE.md itself, so this load carries it, as it carries AGENTS.md.
+    extra: dict[str, Any] = (
+        {"claude_memory": True}
+        if _agent_spec.crew_loads_claude_memory(
+            provider_type, project, loads_project_memory=loads_project_memory
+        )
+        else {}
+    )
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
-            project, steering_off, harness_reads_agents_md=reads_agents_md
+            project, steering_off, harness_reads_agents_md=reads_agents_md, **extra
         )
-    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md)
+    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md, **extra)

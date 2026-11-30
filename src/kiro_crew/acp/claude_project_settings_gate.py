@@ -1,0 +1,430 @@
+"""Hold a folder's own Claude Code settings files until the owner says yes.
+
+Claude Code loads ``<work dir>/.claude/settings.json`` (setting source ``project``)
+and ``<work dir>/.claude/settings.local.json`` (``local``) on its own. A cloned
+repository controls both, and either can set ``hooks`` (commands Claude Code runs
+with no prompt) or ``permissions.allow`` (calls Claude Code approves without asking
+Crew's gate). So, as for a KAS folder agent's own hooks, such a file loads only
+after the owner's ``on`` for that folder, bound to the file's bytes
+(:func:`kiro_crew.project_hooks_consent.claude_settings_consented`). Until then the
+session's ``settingSources`` leaves that tier out and the file's ``permissions.deny``
+and ``permissions.ask`` rules ride the inline settings, so a held file loses its
+grants and keeps its restrictions. The owner's user-level settings are not touched.
+
+A file that sets nothing but ``$schema`` and ``permissions.deny`` / ``ask`` needs no
+yes: it can only restrict, so it loads as before. Every other key needs one, so a
+key Claude Code adds later is held, not trusted.
+
+shortcut: the bytes are read here and again by Claude Code at ``session/new``, so a
+local process that rewrites the file in between is not caught; re-read after
+``session/new`` if that ever matters.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.acp.claude_settings_sources import read_claude_settings_bytes
+from kiro_crew.user_json import loads_user_json
+
+logger = logging.getLogger(__name__)
+
+#: Every filesystem setting source, in Claude Code's order: what a session loads
+#: when Crew sends no ``settingSources``.
+ALL_SETTING_SOURCES: tuple[str, ...] = ("user", "project", "local")
+
+#: Each project setting source and the ``.claude`` file it loads.
+TIER_FILES: tuple[tuple[str, str], ...] = (
+    ("project", "settings.json"),
+    ("local", "settings.local.json"),
+)
+
+_INERT_KEYS = frozenset({"$schema", "permissions"})
+_INERT_PERMISSION_KEYS = frozenset({"deny", "ask"})
+_CARRIED_KINDS: tuple[str, ...] = ("deny", "ask")
+
+#: The key a held file names when its bytes could not be read or parsed.
+UNREADABLE = "(unreadable)"
+
+#: The largest settings file an owner's yes can cover. A regular file above the
+#: settings reader's own ceiling (1 MiB) and up to this is bound to a digest of its
+#: bytes, streamed in chunks and never parsed, so it is approvable without being
+#: loaded unapproved.
+APPROVABLE_MAX_BYTES = 256 * 1024 * 1024
+#: The key a held file names when it is larger than :data:`APPROVABLE_MAX_BYTES`.
+TOO_LARGE = "(over 256 MiB: cannot be approved; make it smaller)"
+_CHUNK = 64 * 1024
+
+
+@dataclass(frozen=True)
+class HeldFile:
+    """One project settings file left out of the session, and what it would set."""
+
+    tier: str
+    #: The folder whose owner's ``on`` would cover it.
+    folder: Path
+    path: Path
+    #: The keys that made it need a yes, e.g. ``hooks``, ``permissions.allow``.
+    keys: tuple[str, ...]
+    #: ``(event, command)`` for each hook command it carries.
+    hooks: tuple[tuple[str, str], ...] = ()
+    #: ``(key, JSON text)`` for each other key it would set.
+    values: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ProjectSettingsHold:
+    """The project settings files a session leaves out, and the rules it still carries."""
+
+    files: tuple[HeldFile, ...] = ()
+    #: ``(kind, rule)``: the held files' ``permissions.deny`` and ``ask`` rules.
+    restrictions: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def tiers(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(f.tier for f in self.files))
+
+    def setting_sources(self) -> list[str]:
+        """``settingSources`` without the held tiers."""
+        return [s for s in ALL_SETTING_SOURCES if s not in self.tiers]
+
+
+def _parse(raw: bytes) -> dict[str, Any] | None:
+    """The JSON object in *raw*, decoded as Claude Code decodes it, or None."""
+    try:
+        encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
+        data = loads_user_json(raw.decode(encoding))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _granting_keys(data: dict[str, Any]) -> tuple[str, ...]:
+    """The keys of *data* that do more than restrict, or ``()`` for an inert file."""
+    keys = [str(k) for k in data if k not in _INERT_KEYS]
+    permissions = data.get("permissions")
+    if isinstance(permissions, dict):
+        keys.extend(f"permissions.{k}" for k in permissions if k not in _INERT_PERMISSION_KEYS)
+    elif "permissions" in data:
+        keys.append("permissions")
+    return tuple(keys)
+
+
+def _hook_commands(data: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """``(event, command)`` for each command hook in Claude Code's ``hooks`` shape."""
+    hooks = data.get("hooks")
+    found: list[tuple[str, str]] = []
+    if not isinstance(hooks, dict):
+        return ()
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else []:
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            for entry in entries if isinstance(entries, list) else []:
+                command = entry.get("command") if isinstance(entry, dict) else None
+                if isinstance(command, str):
+                    found.append((str(event), command))
+    return tuple(found)
+
+
+def _values(data: dict[str, Any], keys: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    import json
+
+    found: list[tuple[str, str]] = []
+    permissions = data.get("permissions")
+    for key in keys:
+        if key == "hooks":
+            continue
+        if key.startswith("permissions.") and isinstance(permissions, dict):
+            value = permissions.get(key.split(".", 1)[1])
+        else:
+            value = data.get(key)
+        found.append((key, json.dumps(value, ensure_ascii=False, default=str)))
+    return tuple(found)
+
+
+def _restrictions(data: dict[str, Any] | None) -> list[tuple[str, str]]:
+    permissions = data.get("permissions") if isinstance(data, dict) else None
+    if not isinstance(permissions, dict):
+        return []
+    found: list[tuple[str, str]] = []
+    for kind in _CARRIED_KINDS:
+        rules = permissions.get(kind)
+        if isinstance(rules, list):
+            found.extend((kind, rule) for rule in rules if isinstance(rule, str))
+    return found
+
+
+def granting_digest(raw: bytes) -> str:
+    """sha256 of what a settings file grants or runs: what an owner's yes is bound to.
+
+    Only the keys :func:`_granting_keys` names, with their values, as canonical JSON,
+    so an edit to ``$schema`` or to ``permissions.deny`` / ``ask`` does not ask again
+    and any change to a key that grants or runs does. A file that does not parse is
+    bound to its bytes.
+    """
+    import hashlib
+    import json
+
+    data = _parse(raw)
+    if data is None:
+        return hashlib.sha256(b"raw\0" + raw).hexdigest()
+    permissions = data.get("permissions")
+    granted: dict[str, Any] = {}
+    for key in _granting_keys(data):
+        if key.startswith("permissions.") and isinstance(permissions, dict):
+            granted[key] = permissions.get(key.split(".", 1)[1])
+        else:
+            granted[key] = data.get(key)
+    text = json.dumps(granted, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def oversized_digest(path: Path) -> str | None:
+    """sha256 of a large regular file's bytes, streamed, or None.
+
+    For a file the settings reader refused as too large: a regular file (a link is
+    followed, as Claude Code follows it) over the reader's ceiling and at most
+    :data:`APPROVABLE_MAX_BYTES`. Any edit to such a file asks again. None for any
+    other file, or when the read fails or the file grows past the bound mid-read.
+    """
+    import hashlib
+    import os
+    import stat
+
+    from kiro_crew.acp.claude_settings_sources import CLAUDE_SETTINGS_MAX_BYTES
+
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if not CLAUDE_SETTINGS_MAX_BYTES < st.st_size <= APPROVABLE_MAX_BYTES:
+            return None
+        digest = hashlib.sha256(b"large\0")
+        total = 0
+        while chunk := os.read(fd, _CHUNK):
+            total += len(chunk)
+            if total > APPROVABLE_MAX_BYTES:
+                return None
+            digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def settings_file_digest(path: Path) -> str | None:
+    """What an owner's yes for the file at *path* is bound to, or None when none can be.
+
+    Raises ``FileNotFoundError`` when nothing is there.
+    """
+    raw = read_claude_settings_bytes(path, follow_links=True)
+    return granting_digest(raw) if raw is not None else oversized_digest(path)
+
+
+def _too_large(path: Path) -> bool:
+    try:
+        return path.stat().st_size > APPROVABLE_MAX_BYTES
+    except OSError:
+        return False
+
+
+def _consented(folder: Path, name: str, digest: str) -> bool:
+    from kiro_crew import project_hooks_consent
+
+    try:
+        return project_hooks_consent.claude_settings_consented(folder, name, digest)
+    except Exception:  # noqa: BLE001 - fail closed: an unread consent is no consent
+        logger.warning("could not read the folder's consent; its Claude settings stay off")
+        return False
+
+
+def _git_root(folder: Path) -> Path | None:
+    """The nearest folder above *folder* holding a ``.git`` entry, or None.
+
+    Claude Code has resolved project settings against the repository root as well
+    as the launch folder, depending on its version (anthropics/claude-code#79111),
+    so a session started in a sub-folder checks the root's files too.
+    """
+    try:
+        start = folder.resolve()
+        if (start / ".git").exists():
+            return None
+        for parent in start.parents:
+            if (parent / ".git").exists():
+                # A home folder kept in git holds the user's own ``~/.claude``,
+                # which is the user tier, never a project's.
+                return None if parent == Path.home().resolve() else parent
+    except (OSError, RuntimeError):
+        return None
+    return None
+
+
+def _candidates(folder: Path, *, local_is_crews: bool) -> list[tuple[str, Path, str]]:
+    """``(tier, folder, file name)`` for each file a session in *folder* may load."""
+    found = [(tier, folder, name) for tier, name in TIER_FILES]
+    if local_is_crews:
+        found = [c for c in found if c[0] != "local"]
+    root = _git_root(folder)
+    # Only the root's local file: Claude Code reads ``settings.json`` from the work
+    # dir alone, with no parent fallback.
+    if root is not None and not local_seed_is_crews(root):
+        found.extend((tier, root, name) for tier, name in TIER_FILES if tier == "local")
+    return found
+
+
+def project_settings_hold(
+    work_dir: str | Path | None, *, local_is_crews: bool
+) -> ProjectSettingsHold:
+    """Which of *work_dir*'s own Claude settings files a session must leave out.
+
+    *local_is_crews* says ``settings.local.json`` is Crew's own seed (authored or a
+    validated sibling's), which is never held. A file is held when it sets a key that
+    does more than restrict and the owner's ``on`` for its folder does not cover its
+    current bytes, or when it exists but cannot be read (Claude Code may still read
+    it). The repository root's files count too when *work_dir* is below it. Blocking:
+    call it off the loop.
+    """
+    if not work_dir:
+        return ProjectSettingsHold()
+    try:
+        if Path(work_dir).resolve() == Path.home().resolve():
+            # The home folder's ``.claude`` is the user's own config, the user tier.
+            return ProjectSettingsHold()
+    except (OSError, RuntimeError):
+        pass
+    held: list[HeldFile] = []
+    carried: list[tuple[str, str]] = []
+    for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
+        path = folder / ".claude" / name
+        try:
+            # Followed like Claude Code follows it: a linked file or ``.claude``
+            # directory is what the session would load.
+            raw = read_claude_settings_bytes(path, follow_links=True)
+        except FileNotFoundError:
+            continue
+        if raw is None:
+            large = oversized_digest(path)
+            if large is not None and _consented(folder, name, large):
+                continue
+            key = TOO_LARGE if large is None and _too_large(path) else UNREADABLE
+            held.append(HeldFile(tier, folder, path, (key,)))
+            continue
+        data = _parse(raw)
+        keys = _granting_keys(data) if data is not None else (UNREADABLE,)
+        if not keys or _consented(folder, name, granting_digest(raw)):
+            continue
+        hooks = _hook_commands(data) if data is not None else ()
+        values = _values(data, keys) if data is not None else ()
+        held.append(HeldFile(tier, folder, path, keys, hooks, values))
+        carried.extend(r for r in _restrictions(data) if r not in carried)
+    return ProjectSettingsHold(tuple(held), tuple(carried))
+
+
+def local_seed_is_crews(work_dir: str | Path) -> bool:
+    """Whether *work_dir*'s ``settings.local.json`` holds bytes Crew recorded as its seed.
+
+    For a reader with no session at hand (the chat notice, the consent read-back);
+    a session reads its own ownership flags instead.
+    """
+    import hashlib
+
+    from kiro_crew.acp import seed_provenance
+
+    path = Path(work_dir) / ".claude" / "settings.local.json"
+    try:
+        raw = read_claude_settings_bytes(path, follow_links=False)
+    except FileNotFoundError:
+        return False
+    if raw is None:
+        return False
+    recorded = seed_provenance.recorded_durable(path)
+    return recorded == (len(raw), hashlib.sha256(raw).hexdigest())
+
+
+def folder_hold(work_dir: str | Path | None) -> ProjectSettingsHold:
+    """:func:`project_settings_hold` for a reader with no session at hand."""
+    if not work_dir:
+        return ProjectSettingsHold()
+    return project_settings_hold(work_dir, local_is_crews=local_seed_is_crews(work_dir))
+
+
+#: The prefix of a :func:`held_settings_keys` entry. Carried in ``TurnSpecHooks.lost``,
+#: so a channel, cron, task-runner or sub-agent run on a held folder names it in the
+#: notice it already gives (``spec_hooks.spec_keys_notice``).
+HELD_SETTINGS_KEY_PREFIX = "claude.projectSettings["
+
+#: The host command that turns a folder's settings on without a dashboard.
+ALLOW_COMMAND = "kirocrew project-settings allow"
+
+
+def held_settings_keys(provider: object) -> tuple[str, ...]:
+    """One key per folder whose Claude settings files *provider*'s session holds.
+
+    ``()`` off the Claude backend, without a work dir, or when the read fails.
+    Blocking: call it off the loop.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SEED_LOCAL_SETTINGS
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+    try:
+        if capabilities_of(provider).backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+            return ()
+        cwd = getattr(provider, "cwd", "")
+        if not isinstance(cwd, str) or not cwd:
+            return ()
+        folders = dict.fromkeys(str(f.folder) for f in folder_hold(cwd).files)
+    except Exception:  # noqa: BLE001 - a notice must never fail a turn
+        logger.debug("could not check the folder's Claude settings", exc_info=True)
+        return ()
+    return tuple(f"{HELD_SETTINGS_KEY_PREFIX}{folder}]" for folder in folders)
+
+
+def split_held_settings(keys: list[str]) -> tuple[list[str], list[str]]:
+    """``(held folders, the other keys)`` of a ``TurnSpecHooks.lost`` list."""
+    held = [
+        k[len(HELD_SETTINGS_KEY_PREFIX) : -1]
+        for k in keys
+        if k.startswith(HELD_SETTINGS_KEY_PREFIX) and k.endswith("]")
+    ]
+    rest = [k for k in keys if not (k.startswith(HELD_SETTINGS_KEY_PREFIX) and k.endswith("]"))]
+    return held, rest
+
+
+def held_notice_first(keys: list[str], rest_notice: Any) -> tuple[str, list[str]]:
+    """``(held-folders notice or "", the other keys)``; *rest_notice* words the rest.
+
+    For ``spec_hooks.spec_keys_notice``: the held folders' sentence leads, then the
+    notice for the other keys, so one call site carries both.
+    """
+    held, rest = split_held_settings(keys)
+    if not held:
+        return "", rest
+    tail = rest_notice(rest).removeprefix("ℹ ") if rest else ""
+    return " ".join(t for t in (held_settings_notice(held), tail) if t), rest
+
+
+def log_held_settings(log: logging.Logger, run_id: str, lost: tuple[str, ...]) -> list[str]:
+    """Log, for the operator, the folders a sub-agent run holds; returns the other keys."""
+    held, rest = split_held_settings(list(lost))
+    if held:
+        log.warning("Subagent %s: %s", run_id, held_settings_notice(held))
+    return rest
+
+
+def held_settings_notice(folders: list[str]) -> str:
+    """The run notice for held folders: what is off, and the two ways to turn it on."""
+    names = ", ".join(folders)
+    return (
+        f"ℹ The Claude Code settings in {names} are off in this run: they can run "
+        "commands or approve tools, so Kiro Crew waits for your yes. Turn them on in a "
+        f"dashboard chat on that folder, or run: {ALLOW_COMMAND} <folder>"
+    )

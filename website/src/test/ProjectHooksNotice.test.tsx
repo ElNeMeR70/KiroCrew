@@ -65,7 +65,28 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={message} askAgent={false} />)
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off'))
     expect(document.body.textContent).toContain('running because you turned them on')
-    expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo')
+    expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'kas')
+  })
+
+  it('reads back the Claude settings tier on a Claude settings row', async () => {
+    // KAS hooks run in this folder, but its Claude settings file is still held.
+    getProjectHooksConsent.mockImplementation(async (_f: string, tier: string) =>
+      tier === 'claude' ? { state: 'on', enabled: false } : { state: 'on', enabled: true },
+    )
+    const claudeRow = row('off')
+    ;(claudeRow.meta as Record<string, unknown>).project_hooks_tier = 'claude'
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'claude'))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn on')
+  })
+
+  it('keeps the KAS row on while only the Claude settings are held', async () => {
+    getProjectHooksConsent.mockImplementation(async (_f: string, tier: string) =>
+      tier === 'claude' ? { state: 'on', enabled: false } : { state: 'on', enabled: true },
+    )
+    render(<ProjectHooksNotice message={row('on')} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo', 'kas'))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off')
   })
 
   it('matches only its own tags', () => {

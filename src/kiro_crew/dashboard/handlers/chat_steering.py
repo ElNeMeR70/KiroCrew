@@ -95,6 +95,7 @@ def _plan_blocking(
 
     from kiro_crew import context as ctx
     from kiro_crew.context_assembly.agent_spec import (
+        crew_loads_claude_memory,
         harness_reads_agents_md,
         steering_resource_documents,
     )
@@ -165,6 +166,9 @@ def _plan_blocking(
             steering_resource_documents(
                 project,
                 harness_reads_agents_md=harness_reads_agents_md(
+                    provider_type, project, loads_project_memory=loads_project_memory
+                ),
+                claude_memory=crew_loads_claude_memory(
                     provider_type, project, loads_project_memory=loads_project_memory
                 ),
             )

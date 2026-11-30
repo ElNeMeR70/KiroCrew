@@ -104,6 +104,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("security", "Security audit and deny list"),
             ("policy", "Inspect the governance security policy + profiles"),
             ("telemetry", "Inspect or turn off usage data (local metrics and the beacon)"),
+            ("project-settings", "Let a folder's own Claude Code settings load, or hold them"),
         ),
     ),
     (

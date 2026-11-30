@@ -1,0 +1,114 @@
+"""``kirocrew project-settings [status|allow|hold] <folder>``: the folder yes, from a terminal.
+
+The same per-folder choice the dashboard's Turn on link records
+(:func:`kiro_crew.project_hooks_consent.set_choice`), for a gateway with no dashboard
+(``--headless``, ``--slack-only``). ``allow`` lets a Claude session load the folder's
+own ``.claude`` settings files as they are now, and turns on a KAS folder agent's own
+hooks, exactly as the dashboard's Turn on does; ``hold`` turns both off again.
+
+Host-only: refused from inside an agent session (:func:`kiro_crew.cloud.aws._in_agent_session`),
+so an agent cannot approve its own repository. Inside the sandbox the record is also
+mounted read-only, which is the fence that holds whatever this check sees.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Any
+
+_ACTIONS = (
+    ("status", "Show which of a folder's Claude Code settings files wait for your yes"),
+    ("allow", "Let a folder's own Claude Code settings and agent hooks load, as they are now"),
+    ("hold", "Hold a folder's own Claude Code settings and agent hooks again"),
+)
+
+
+def register_parser(sub: Any) -> None:
+    from kiro_crew import cli_help
+
+    parser = cli_help.add_command(sub, "project-settings")
+    actions = parser.add_subparsers(dest="project_settings_action")
+    for name, help_text in _ACTIONS:
+        action = actions.add_parser(name, help=help_text)
+        action.add_argument("folder", help="The project folder")
+
+
+def _audit(outcome: str, folder: str) -> None:
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller="cli",
+            operation=f"project_hooks_consent.{outcome}",
+            outcome=outcome,
+            source="cli",
+            resources=folder[:200],
+        )
+    except Exception:  # noqa: BLE001 - an audit failure must not fail the command
+        pass
+
+
+def _status(folder: str) -> int:
+    from kiro_crew.acp.claude_project_settings_gate import folder_hold
+
+    held = folder_hold(folder).files
+    if not held:
+        print(f"Nothing held in {folder}: its Claude Code settings load as they are.")
+        return 0
+    for item in held:
+        print(f"held: {item.path} sets {', '.join(item.keys)}")
+        for event, command in item.hooks:
+            print(f"   runs on {event}: {command}")
+    print(f"To let them load: kirocrew project-settings allow {folder}")
+    return 0
+
+
+def run(args: argparse.Namespace) -> None:
+    sys.exit(_run(args))
+
+
+def _run(args: argparse.Namespace) -> int:
+    from kiro_crew import project_hooks_consent
+    from kiro_crew.cloud.aws import _in_agent_session
+
+    action = getattr(args, "project_settings_action", None)
+    folder = str(getattr(args, "folder", "") or "")
+    if action is None:
+        print("Usage: kirocrew project-settings {status,allow,hold} <folder>", file=sys.stderr)
+        return 2
+    key = project_hooks_consent.folder_key(folder)
+    if key is None:
+        print(f"❌ {folder} is not an existing folder.", file=sys.stderr)
+        return 1
+    if action == "status":
+        return _status(key)
+    if _in_agent_session():
+        _audit("denied", key)
+        print(
+            "❌ Only you can change this, from your own terminal: this command was run "
+            "from inside an agent session.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        project_hooks_consent.set_choice(key, action == "allow")
+    except (ValueError, OSError, project_hooks_consent.StoreFull) as exc:
+        print(f"❌ Could not record the choice: {exc}", file=sys.stderr)
+        return 1
+    _audit("enabled" if action == "allow" else "disabled", key)
+    if action == "allow":
+        from kiro_crew.acp.claude_project_settings_gate import folder_hold
+
+        left = [
+            f for f in folder_hold(key).files if project_hooks_consent.folder_key(f.folder) == key
+        ]
+        if left:
+            # A file no yes can cover (not a regular file, or past the size bound).
+            for item in left:
+                print(f"❌ still held: {item.path} {', '.join(item.keys)}", file=sys.stderr)
+            return 1
+        print(f"✅ {key}: its settings load from the next session, until they change.")
+    else:
+        print(f"✅ {key}: its settings are held again from the next session.")
+    return 0

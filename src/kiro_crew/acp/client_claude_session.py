@@ -17,7 +17,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
-``_claude_credential_asks``, ``_claude_write_asks``, ``_include_memory``,
+``_claude_credential_asks``, ``_claude_project_settings_hold``, ``_claude_project_settings_seed``,
+``_claude_write_asks``, ``_include_memory``,
 ``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``, ``_session_id``,
 ``_session_key``, ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``,
 ``_side_read_only``, ``_spec_shell_allowlist``, ``_spec_write_allowlist``,
@@ -66,7 +67,10 @@ from kiro_crew.acp.types import (
     METHOD_SET_MODE,
 )
 from kiro_crew.agent_sdk.backends import resolve_cc_pin_inherited_mode
-from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectServersUnroutable
+from kiro_crew.agent_sdk.held_project_refusal import (
+    ClaudeHeldProjectServersUnroutable,
+    ClaudeHeldProjectSettingsUnroutable,
+)
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import (
     redact_credentials,
@@ -587,6 +591,11 @@ def _claude_session_needs_options(self: ClaudeAcpClient) -> bool:
 
 def _claude_needs_options_besides_held(client: ClaudeAcpClient) -> bool:
     """:func:`_claude_session_needs_options`, leaving out the held project servers."""
+    return bool(_claude_held_setting_tiers(client)) or _claude_needs_options_besides_holds(client)
+
+
+def _claude_needs_options_besides_holds(client: ClaudeAcpClient) -> bool:
+    """:func:`_claude_session_needs_options`, leaving out both project holds."""
     return bool(
         client._claude_session_excludes_local()
         or getattr(client, "_side_read_only", False)
@@ -607,6 +616,18 @@ def _claude_below_floor_refusal(
     floor = ".".join(str(part) for part in CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
     named = f"claude-agent-acp {_scrub_observed(version)}" if version else ""
     upgrade = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}"
+    if _claude_held_setting_tiers(client) and not _claude_needs_options_besides_holds(client):
+        # The folder's own settings files are the one need (beside any held
+        # servers): turning them on removes it, so the text names that way.
+        return ClaudeHeldProjectSettingsUnroutable.for_surface_without_prompt(
+            folder=os.fspath(getattr(client, "_work_dir", None) or ""),
+            lead=(
+                f"{named or 'This claude-agent-acp'} can't leave out this folder's own "
+                f"Claude Code settings, which you haven't turned on ({floor} or newer "
+                "can), so this chat didn't start."
+            ),
+            upgrade=upgrade,
+        )
     if getattr(client, "_claude_held_project_servers", ()) and not (
         _claude_needs_options_besides_held(client)
     ):
@@ -736,6 +757,7 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     from kiro_crew import mate_held_rules
     from kiro_crew.agent_sdk.project_mcp_holds import project_hold
 
+    await _prepare_claude_project_settings_hold(self)
     hold = await asyncio.to_thread(project_hold, self.backend, self._agent, self._work_dir)
     self._claude_held_project_servers = tuple(sorted({s.name for s in hold.pending}))
     self._claude_project_mcp_unreadable = bool(hold.unreadable)
@@ -752,6 +774,52 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     asks = await asyncio.to_thread(mate_held_rules.claude_ask_rules, key, servers)
     self._claude_held_asks = tuple(asks)
     self._claude_held_mcp = await asyncio.to_thread(mate_held_rules.claude_holds_mcp, key)
+
+
+async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None:
+    """Decide, off the loop, which of the folder's own settings files this session leaves out.
+
+    Read after the seed, whose ownership flags it needs: Crew's own
+    ``settings.local.json`` is never held, and a session that already excludes the
+    project tiers (``_claude_local_settings_excluded``) has nothing left to hold.
+    See :mod:`kiro_crew.acp.claude_project_settings_gate`.
+    """
+    from kiro_crew.acp.claude_project_settings_gate import (
+        ProjectSettingsHold,
+        project_settings_hold,
+    )
+
+    if getattr(client, "_claude_local_settings_excluded", False):
+        client._claude_project_settings_hold = ProjectSettingsHold()
+        return
+    local_is_crews = bool(
+        getattr(client, "_claude_settings_authored", False)
+        or getattr(client, "_permission_surface_share_validated", False)
+    )
+    hold = await asyncio.to_thread(
+        project_settings_hold, client._work_dir, local_is_crews=local_is_crews
+    )
+    client._claude_project_settings_hold = hold
+    client._claude_project_settings_seed = None
+    if local_is_crews and "local" in hold.tiers:
+        # The ``local`` tier is left out for the repository root's file, which also
+        # drops Crew's own seed: it rides the flag tier instead, as on the exclusion.
+        try:
+            seed = json.loads(await asyncio.to_thread(client._render_claude_settings_payload))
+        except ValueError:
+            seed = None
+        if not isinstance(seed, dict):
+            raise AcpError(
+                "Crew's session settings could not be carried for a folder whose "
+                "repository settings are held, so the session was not started"
+            )
+        client._claude_project_settings_seed = seed
+
+
+def _claude_held_setting_tiers(client: ClaudeAcpClient) -> tuple[str, ...]:
+    """The project setting sources this session leaves out until the owner says yes."""
+    hold = getattr(client, "_claude_project_settings_hold", None)
+    return tuple(getattr(hold, "tiers", ()) or ())
 
 
 def _bridged_server_asks(client: ClaudeAcpClient) -> list[str]:
@@ -848,6 +916,27 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             inline = getattr(self, "_session_mcp_inline_settings", None)
         if isinstance(inline, dict) and inline:
             options["settings"] = dict(inline)
+    elif _claude_held_setting_tiers(self):
+        # The folder's own settings files the owner has not said yes to: their tiers
+        # stay out, so their hooks and allow rules never load, and their deny and
+        # ask rules ride the flag tier (claude_project_settings_gate).
+        hold = self._claude_project_settings_hold
+        options["settingSources"] = hold.setting_sources()
+        seed = getattr(self, "_claude_project_settings_seed", None)
+        if isinstance(seed, dict) and seed:
+            options["settings"] = json.loads(json.dumps(seed))
+        if hold.restrictions:
+            carried_settings = dict(options.get("settings") or {})
+            carried_permissions = dict(carried_settings.get("permissions") or {})
+            for kind in _CLAUDE_CARRIED_PERMISSION_KEYS:
+                held_rules = list(carried_permissions.get(kind) or [])
+                held_rules.extend(
+                    r for k, r in hold.restrictions if k == kind and r not in held_rules
+                )
+                if held_rules:
+                    carried_permissions[kind] = held_rules
+            carried_settings["permissions"] = carried_permissions
+            options["settings"] = carried_settings
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:
         carried_settings = dict(options.get("settings") or {})
@@ -1030,7 +1119,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
-    self._claude_project_memory_loaded = "settingSources" not in options
+    # The SDK loads the project's CLAUDE.md files only with the ``project`` source.
+    self._claude_project_memory_loaded = "project" in options.get("settingSources", ("project",))
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:

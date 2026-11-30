@@ -8,7 +8,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
-import { projectHookCommands, type ProjectHooksMeta } from './projectHooksNoticeMatch'
+import { projectHookCommands, projectHooksTier, type ProjectHooksMeta } from './projectHooksNoticeMatch'
 
 /** One plain sentence per refusal of `PUT /api/project-hooks/consent`, by its code. */
 function refusalSentence(err: unknown): string {
@@ -43,6 +43,7 @@ export default memo(function ProjectHooksNotice({
   useLanguageGeneration()
   const meta = message.meta as ProjectHooksMeta
   const folder = String(meta.project_hooks_folder)
+  const tier = projectHooksTier(meta)
   const startedOn = meta.project_hooks !== 'off'
   const commands = projectHookCommands(meta)
   const savedText = typeof meta.project_hooks_saved_text === 'string' ? meta.project_hooks_saved_text : ''
@@ -64,7 +65,7 @@ export default memo(function ProjectHooksNotice({
   const readBack = useCallback(async () => {
     const mine = ++seq.current
     try {
-      const now = await api.getProjectHooksConsent(folder)
+      const now = await api.getProjectHooksConsent(folder, tier)
       if (mine !== seq.current) return
       setIsOn(now.enabled === true)
       setReadError(null)
@@ -73,7 +74,7 @@ export default memo(function ProjectHooksNotice({
       // Unread: the card keeps what it last knew, and says it could not check.
       setReadError({ report: reportForError(err) })
     }
-  }, [folder])
+  }, [folder, tier])
   useEffect(() => {
     void readBack()
   }, [readBack])

@@ -13,6 +13,11 @@ does not) carries ``hooks``: commands from a cloned folder. They run only when
    only. When kiro-cli later drops it, the hooks stop again.
 3. Otherwise off, which is every folder today.
 
+The same ``on`` is what lets a Claude session load the folder's own
+``.claude/settings.json`` and ``settings.local.json``
+(:mod:`kiro_crew.acp.claude_project_settings_gate`), bound to each file's bytes
+(:func:`claude_settings_consented`). kiro-cli's trust never counts there.
+
 The record is ``project_hooks_consent.json`` on the keystone floor
 (``config.loader_locations.project_hooks_consent_path``): neither the agent's file
 tools nor its sandboxed shell can write it. The writers are the owner-gated
@@ -29,6 +34,7 @@ import json
 import logging
 import os
 import threading
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.config.loader_locations import project_hooks_consent_path
@@ -45,6 +51,14 @@ SOURCE_KIRO_CLI = "kiro_cli"
 _MAX_FOLDERS = 1000
 
 _LOCK = threading.Lock()
+
+#: The Claude Code settings files under ``<folder>/.claude`` a Claude session loads
+#: unprompted (setting sources ``project`` and ``local``). An ``on`` covers each one
+#: only with the bytes it held when the ``on`` was given
+#: (:func:`claude_settings_consented`); an ``on`` saved before this record kept
+#: those bytes covers none of them, so the owner is asked once.
+CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
+_CLAUDE_PRINTS_KEY = "claude_settings_fingerprints"
 
 
 class StoreUnreadable(OSError):
@@ -111,6 +125,14 @@ def _load() -> dict[str, Any]:
         isinstance(k, str) and _is_fingerprint(v) for k, v in prints.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown fingerprint entry")
+    claude = doc.get(_CLAUDE_PRINTS_KEY, {})
+    if not isinstance(claude, dict) or not all(
+        isinstance(k, str)
+        and isinstance(v, dict)
+        and all(n in CLAUDE_SETTINGS_FILES and _is_fingerprint(d) for n, d in v.items())
+        for k, v in claude.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown Claude settings entry")
     return doc
 
 
@@ -381,8 +403,57 @@ def _overwrite(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
+def _claude_settings_prints(key: str) -> dict[str, str]:
+    """The digest of each :data:`CLAUDE_SETTINGS_FILES` file *key* holds now.
+
+    Read as Claude Code reads them (a link is followed), bounded
+    (``claude_project_settings_gate.settings_file_digest``; a large file is hashed in
+    chunks). An absent file, or one no digest can be taken of (not a regular file, or
+    over ``APPROVABLE_MAX_BYTES``), gets none, so no ``on`` covers it.
+    """
+    from kiro_crew.acp.claude_project_settings_gate import settings_file_digest
+
+    prints: dict[str, str] = {}
+    for name in CLAUDE_SETTINGS_FILES:
+        try:
+            digest = settings_file_digest(Path(key, ".claude", name))
+        except FileNotFoundError:
+            continue
+        if digest is not None:
+            prints[name] = digest
+    return prints
+
+
+def claude_settings_consented(
+    folder: str | os.PathLike[str] | None, name: str, digest: str
+) -> bool:
+    """Whether the owner's ``on`` for *folder* covers its ``.claude/<name>`` with *digest*.
+
+    Only the owner's own Crew choice counts, never kiro-cli's trust: that trust was
+    given to kiro-cli, not to Claude Code's settings. Fails closed: an unreadable
+    record, an ``off``, or an ``on`` given to other bytes answers False.
+    """
+    key = folder_key(folder)
+    if key is None:
+        return False
+    try:
+        with _LOCK:
+            doc = _load()
+    except StoreUnreadable:
+        logger.warning(
+            "project-hooks consent store is unreadable; Claude project settings stay off"
+        )
+        return False
+    if doc.get("folders", {}).get(key) != ON:
+        return False
+    return bool(digest) and doc.get(_CLAUDE_PRINTS_KEY, {}).get(key, {}).get(name) == digest
+
+
 def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
+
+    An ``on`` also records the digest of each Claude settings file the folder holds
+    now (:func:`claude_settings_consented`); an ``off`` drops them.
 
     Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
     and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
@@ -401,11 +472,15 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
         doc["folders"] = folders
         # The "on" covers the hooks the folder holds now (:func:`hooks_fingerprint`).
         prints = dict(doc.get("hook_fingerprints", {}))
+        claude = dict(doc.get(_CLAUDE_PRINTS_KEY, {}))
         if enabled:
             prints[key] = hooks_fingerprint(key)
+            claude[key] = _claude_settings_prints(key)
         else:
             prints.pop(key, None)
+            claude.pop(key, None)
         doc["hook_fingerprints"] = prints
+        doc[_CLAUDE_PRINTS_KEY] = claude
         _write(doc)
     return key
 

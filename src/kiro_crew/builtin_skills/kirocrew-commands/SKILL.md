@@ -112,6 +112,9 @@ url, scenarios).
 | `kirocrew desktop tunnel --host HOST` | Keep the desktop app's SSH forward to a remote crew alive (client-only mode); `--local-port` is the loopback port the app connects to, `--remote-port` the one the crew listens on over there |
 | `kirocrew manifest` | Generate Slack app manifest with your alias |
 | `kirocrew manifest --url` | Print one-click Slack app creation URL |
+| `kirocrew project-settings status <folder>` | Show which of a folder's own Claude Code settings files wait for the owner's yes |
+| `kirocrew project-settings allow <folder>` | Let a folder's own Claude Code settings (and KAS folder agent hooks) load as they are now; owner's terminal only |
+| `kirocrew project-settings hold <folder>` | Hold a folder's own Claude Code settings and folder agent hooks again |
 | `kirocrew remote-control status` | Show whether personal Remote Control is on (`--json`); a personal sign-in is on by default |
 | `kirocrew remote-control on` | Turn personal Remote Control back on after an `off`; it connects after Kiro Crew restarts |
 | `kirocrew remote-control off` | Turn personal Remote Control off; it stays off across restarts |

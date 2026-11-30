@@ -17,6 +17,14 @@ export type ProjectHooksMeta = {
   project_hooks_commands?: unknown
   /** The gateway's own notice text for the state a successful click leads to. */
   project_hooks_saved_text?: unknown
+  /** `claude` on the row for a folder's own Claude Code settings files; absent on
+   *  the KAS folder-agent hooks row. The card reads back that tier's state. */
+  project_hooks_tier?: unknown
+}
+
+/** The tier a row's card reads back: `claude` only when the row says so. */
+export function projectHooksTier(meta: ProjectHooksMeta): 'kas' | 'claude' {
+  return meta.project_hooks_tier === 'claude' ? 'claude' : 'kas'
 }
 
 /** The project-hooks notice row, matched on its tags and never on its words. */

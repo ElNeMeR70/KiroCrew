@@ -85,6 +85,11 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
         self._claude_project_mcp_unreadable = False
+        # The folder's own .claude settings files left out until the owner says
+        # yes, read off-loop before each envelope (claude_project_settings_gate).
+        self._claude_project_settings_hold: Any = None
+        # Crew's own seed, carried inline when that hold leaves the local tier out.
+        self._claude_project_settings_seed: dict[str, Any] | None = None
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
