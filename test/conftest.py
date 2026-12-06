@@ -338,7 +338,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _isolate_advertised_model_cache,
     _isolate_builtin_manifest_listing,
     _isolate_context_store_caches,
-    _isolate_cron_auto_vouch_state,
     _isolate_display_verdicts,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,
@@ -455,6 +454,9 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
+)
+from conftest_resets_cron_auto_vouch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_cron_auto_vouch_state,
 )
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
