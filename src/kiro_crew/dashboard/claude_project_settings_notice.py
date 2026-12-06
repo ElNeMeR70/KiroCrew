@@ -56,7 +56,7 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     return (
         f" It sets {count} commands and values, {count - limit} more than this row can "
         f"list, so it cannot be turned on here. Read them all with: kirocrew "
-        f"project-settings status {folder} -- then turn them on with: kirocrew "
+        f"project-settings status {folder}. Then turn them on with: kirocrew "
         f"project-settings allow {folder}"
     )
 
