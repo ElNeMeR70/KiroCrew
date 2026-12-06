@@ -1440,9 +1440,12 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     # rather than turning the directory off entirely - the safe default is still
     # available.
     requested = Path(os.path.expanduser(custom_dir))
+    from kiro_crew.config.paths import kiro_state_roots  # call time: config loads later
+
     try:
         resolved = requested.resolve()
         home = Path.home().resolve()
+        state_roots = [root.resolve() for root in kiro_state_roots()]
     except (OSError, ValueError):
         # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES.
         # ValueError: Path() / resolve() reject strings with null bytes
@@ -1462,11 +1465,17 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
         # rejects ``resolved == home``.
         or home not in resolved.parents
         or agent_mod.is_sensitive_path(str(resolved))
+        # ``~/.kiro``, the data home or ``KIRO_HOME`` itself, or a folder holding one:
+        # sealing it read-only for the hooks would take the agent's own state with it.
+        or any(root == resolved or resolved in root.parents for root in state_roots)
+        # A ``..`` part is resolved after the links before it, which every other reader
+        # of the setting (the seal, the file-tool fence) would have to repeat exactly.
+        or os.pardir in requested.parts
     ):
         if audit:
             agent_mod.logger.warning(
-                "kiro_hooks_dir %s rejected (must resolve under %s and not be "
-                "sensitive), falling back to %s",
+                "kiro_hooks_dir %s rejected (must resolve under %s, not be "
+                "sensitive and not hold Kiro state), falling back to %s",
                 agent_mod._hook_diagnostic(custom_dir),
                 home,
                 agent_mod._DEFAULT_KIRO_HOOKS_DIR,

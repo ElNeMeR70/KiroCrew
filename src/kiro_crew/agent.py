@@ -939,7 +939,7 @@ _aim_skill_paths = _all_skill_paths
 _DEFAULT_KIRO_HOOKS_DIR = Path.home() / ".kiro" / "hooks"
 
 
-def resolved_kiro_hooks_dir() -> Path:
+def resolved_kiro_hooks_dir(mc_cfg: dict | None = None) -> Path:
     """The user's ``~/.kiro/hooks`` directory, honouring ``agent.kiro_hooks_dir``.
 
     Reads ``~/.kiro/crew/config.json`` and resolves the configured directory
@@ -947,11 +947,14 @@ def resolved_kiro_hooks_dir() -> Path:
     (:func:`kiro_crew.agent_materialization.kiro_hooks.resolve_kiro_hooks_dir`),
     so the standalone ``*.json`` hook-file loader and the script autoimport read
     one directory under one rule. Falls back to ``~/.kiro/hooks`` on any failure.
+    *mc_cfg* is a ``config.json`` already read, for a caller that derives more from the
+    same snapshot.
     """
-    try:
-        mc_cfg = _load_json(_mc_config_path()) or {}
-    except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
-        mc_cfg = {}
+    if mc_cfg is None:
+        try:
+            mc_cfg = _load_json(_mc_config_path()) or {}
+        except Exception:  # noqa: BLE001 - a missing/unreadable config falls back
+            mc_cfg = {}
     agent_cfg = mc_cfg.get("agent") if isinstance(mc_cfg, dict) else None
     # audit=False: this runs on every KAS turn, so a rejected override must not
     # warn and SEL-audit each time -- the install path (audit default True) reports
