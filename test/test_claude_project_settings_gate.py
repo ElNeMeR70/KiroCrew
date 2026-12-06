@@ -679,6 +679,27 @@ def test_a_link_through_a_folder_nobody_can_enter_is_held_and_the_chat_starts(tm
     assert options["settingSources"] == ["user", "local"]
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder the test user cannot enter (POSIX, not root)",
+)
+def test_the_cli_allow_still_saves_beside_a_file_it_cannot_reach(tmp_path, owner_terminal):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "settings.json").write_text(json.dumps({"env": {}}), encoding="utf-8")
+    (repo / ".claude" / "settings.json").symlink_to(locked / "settings.json")
+    locked.chmod(0)
+    try:
+        code = _cli("allow", repo)
+    finally:
+        locked.chmod(0o700)
+
+    assert code == 1  # it names the file no yes can cover
+    assert consent.crew_choice(repo) == consent.ON  # and the choice is saved
+
+
 def test_the_row_cuts_a_long_key_or_event_name(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     long = "k" * 50_000

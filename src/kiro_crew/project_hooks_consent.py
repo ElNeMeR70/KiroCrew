@@ -480,7 +480,9 @@ def claude_settings_prints(key: str) -> dict[str, str]:
     for name in CLAUDE_SETTINGS_FILES:
         try:
             digest = settings_file_digest(Path(key, ".claude", name))
-        except FileNotFoundError:
+        except OSError:
+            # Absent, or a path this user cannot reach (Python 3.12 raises on the
+            # probe): no digest, so no yes covers it, and the rest still saves.
             continue
         if digest is not None:
             prints[name] = digest
