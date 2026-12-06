@@ -1431,11 +1431,14 @@ message starts the session as before.
 Leaving the `project` source out also drops what Claude Code loads through it: the
 project's `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules/*.md`, and its
 `.claude/skills`, `.claude/commands` and `.claude/agents`. The memory files carry no
-grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` instead
+grant, so Crew's steering load carries `CLAUDE.md`, `.claude/CLAUDE.md` and
+`CLAUDE.local.md` instead
 (`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
 through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
-left the source out, plus the same two files in each folder above the work dir up to its
-repository root (`_parent_claude_memory`; none outside a repository, none above the root,
+left the source out; a member or named-agent session, whose own steering arrives
+another way, gets those files alone (`steering_resource_documents(claude_memory_only=True)`).
+The same files in each folder above the work dir up to its
+repository root ride too (`_parent_claude_memory`; none outside a repository, none above the root,
 never at or above home; folder names are glob-escaped).
 Their `@` imports are not expanded, and `.claude/rules` is not
 carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code

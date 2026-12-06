@@ -768,6 +768,32 @@ def test_a_held_claude_session_gets_the_projects_claude_md(tmp_path, monkeypatch
     assert "Use tabs." not in without
 
 
+@pytest.mark.parametrize("who", ["member", "named-agent"])
+def test_a_held_member_or_named_agent_session_gets_the_claude_md_too(tmp_path, who):
+    from kiro_crew.context_assembly.inclusion import steering_resources_part
+
+    repo = _repo(tmp_path)
+    (repo / "CLAUDE.md").write_text("Use tabs.", encoding="utf-8")
+    (repo / "CLAUDE.local.md").write_text("My notes.", encoding="utf-8")
+    (repo / ".kiro" / "steering").mkdir(parents=True)
+    (repo / ".kiro" / "steering" / "s.md").write_text("Steer.", encoding="utf-8")
+
+    def part(loads_project_memory: bool) -> str:
+        return steering_resources_part(
+            agent="reviewer" if who == "named-agent" else None,
+            provider_type="claude_code",
+            essentials="[member]" if who == "member" else "",
+            context_groups=None,
+            project=str(repo),
+            loads_project_memory=loads_project_memory,
+        )
+
+    held = part(False)
+    assert "Use tabs." in held and "My notes." in held
+    assert "Steer." not in held  # its own steering still arrives its own way
+    assert part(True) == ""  # Claude Code loads them itself then
+
+
 # --- review 2: large files are approvable; each card reads its own tier ------------
 
 

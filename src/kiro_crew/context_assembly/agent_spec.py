@@ -108,7 +108,7 @@ _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md
 #: ``project`` setting source, so a Claude session that leaves that source out (its
 #: folder's settings files are held, or excluded) gets them from this load instead.
 #: shortcut: their ``@`` imports are not expanded; expand them if a held repo needs it.
-_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
+_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
 _CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
 
 
@@ -213,6 +213,7 @@ def _load_steering_resources(
     *,
     harness_reads_agents_md: bool = False,
     claude_memory: bool = False,
+    claude_memory_only: bool = False,
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -226,7 +227,10 @@ def _load_steering_resources(
     parts = [
         body
         for _path, resolved, body in steering_resource_documents(
-            project, harness_reads_agents_md=harness_reads_agents_md, claude_memory=claude_memory
+            project,
+            harness_reads_agents_md=harness_reads_agents_md,
+            claude_memory=claude_memory,
+            claude_memory_only=claude_memory_only,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -242,6 +246,7 @@ def steering_resource_documents(
     *,
     harness_reads_agents_md: bool = False,
     claude_memory: bool = False,
+    claude_memory_only: bool = False,
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -260,7 +265,8 @@ def steering_resource_documents(
 
     *claude_memory* adds the project's ``CLAUDE.md`` files
     (:data:`_CLAUDE_MEMORY_RESOURCES`), for a Claude session that does not load them
-    itself, through the same admission gate.
+    itself, through the same admission gate. *claude_memory_only* loads those files
+    alone, for a member or named-agent session whose own steering arrives elsewhere.
 
     Loads steering files from the agent config's resources array.
 
@@ -278,11 +284,18 @@ def steering_resource_documents(
     only itself.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
-    from kiro_crew.file_uri import file_uri_path_text
-    from kiro_crew.folder_steering import every_session_body
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     try:
+        project_root = Path(project).expanduser() if project else None
+        if claude_memory_only:
+            # A member or named-agent session: its own steering arrives elsewhere,
+            # and only the project's Claude memory files need this load.
+            resources = [
+                *(_CLAUDE_MEMORY_RESOURCES if project_root is not None else ()),
+                *_parent_claude_memory(project_root),
+            ]
+            return _admitted_documents(resources, project_root, set())
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
         if not cfg_path.exists():
             return []
@@ -305,7 +318,6 @@ def steering_resource_documents(
         if cfg is None:
             return []
         declared = cfg.get("resources", [])
-        project_root = Path(project).expanduser() if project else None
         resources = [
             *(declared if isinstance(declared, list) else []),
             _GLOBAL_DEFAULT_RESOURCE,
@@ -325,8 +337,22 @@ def steering_resource_documents(
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
+    return _admitted_documents(resources, project_root, set(read_by_harness))
+
+
+def _admitted_documents(
+    resources: list[Any], project_root: Path | None, seen: set[Path]
+) -> list[tuple[Path, Path, str | None]]:
+    """``(path, resolved, body)`` for each ``file://`` *resources* hit the gate admits.
+
+    *seen* holds resolved paths already read (or read by the harness), skipped here.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.file_uri import file_uri_path_text
+    from kiro_crew.folder_steering import every_session_body
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     documents: list[tuple[Path, Path, str | None]] = []
-    seen: set[Path] = set(read_by_harness)
     for res in resources:
         if not isinstance(res, str) or not res.startswith("file://"):
             continue

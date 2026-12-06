@@ -393,9 +393,18 @@ def steering_resources_part(
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
-    if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
+    if not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
-    if agent and not is_kirocrew_default_agent(agent):
+    if essentials or (agent and not is_kirocrew_default_agent(agent)):
+        # A member or named-agent session carries its own steering, but on a Claude
+        # session that left the project setting source out it still needs the
+        # project's CLAUDE.md files, which Claude Code would otherwise load.
+        if _group_included(
+            context_groups, CONTEXT_GROUP_PROJECT
+        ) and _agent_spec.crew_loads_claude_memory(
+            provider_type, project, loads_project_memory=loads_project_memory
+        ):
+            return ctx._load_steering_resources(project, claude_memory_only=True)
         return ""
     if not _group_included(context_groups, CONTEXT_GROUP_PROJECT):
         return ""
