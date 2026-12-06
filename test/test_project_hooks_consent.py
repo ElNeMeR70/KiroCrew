@@ -287,6 +287,40 @@ def test_a_failed_save_keeps_the_previous_choices(layout, monkeypatch):
     assert consent.crew_choice(checkout) == consent.ON
 
 
+def test_a_save_waits_for_another_process_holding_the_record(layout, monkeypatch):
+    # The CLI is a second writer process: a save must not run while another holder
+    # has the record locked, or it writes back a stale copy over that one's change.
+    from kiro_crew import platform_compat
+
+    _home, _user, checkout = layout
+    consent.set_choice(checkout, False)
+    real_lock = platform_compat.file_lock
+    monkeypatch.setattr(
+        platform_compat,
+        "file_lock",
+        lambda fd, **kw: real_lock(fd, **{**kw, "timeout": 0.05}),
+    )
+    path = consent.project_hooks_consent_path()
+    other = os.open(path, os.O_RDWR)
+    try:
+        with real_lock(other, exclusive=True, wait=False, win_offset=consent._WIN_LOCK_OFFSET):
+            with pytest.raises(OSError):
+                consent.set_choice(checkout, True)
+            assert consent.mark_kiro_cli_notice_shown(checkout) is False
+    finally:
+        os.close(other)
+    assert consent.crew_choice(checkout) == consent.OFF
+    assert consent.mark_kiro_cli_notice_shown(checkout) is True
+
+
+def test_an_empty_record_reads_as_no_choice(layout):
+    _home, _user, checkout = layout
+    consent.project_hooks_consent_path().write_bytes(b"")
+    assert consent.crew_choice(checkout) is None
+    consent.set_choice(checkout, True)
+    assert consent.crew_choice(checkout) == consent.ON
+
+
 def test_a_failed_first_save_leaves_no_record_behind(layout, monkeypatch):
     # The record did not exist; a full disk on the first save must not leave an
     # empty file that _load reads as damaged forever.

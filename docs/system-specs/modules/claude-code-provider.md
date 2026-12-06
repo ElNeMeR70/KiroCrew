@@ -1365,8 +1365,8 @@ Claude Code itself does not use a folder's `permissions.allow` or
 `additionalDirectories` in an SDK session until the folder is trusted
 ([permissions](https://code.claude.com/docs/en/permissions.md), "What runs before you
 trust a folder"), and Crew never trusts it. So a file that sets a key that runs
-something loads only after the owner's `on` for that folder, the same switch a KAS
-folder agent's own hooks use (`project_hooks_consent`). Inert keys
+something loads only after the owner's `on` for that folder's Claude tier, kept in the
+record a KAS folder agent's own hooks use (`project_hooks_consent`). Inert keys
 (`claude_project_settings_gate._INERT_KEYS`: `$schema`, `model`, `outputStyle` and the
 like, and `permissions` apart from `defaultMode`) need no yes, so a file with only
 those loads as before; any other key, an unknown one included, is held. A few keys only
@@ -1453,7 +1453,13 @@ file shows each card its own state. Each card's Turn on sends its tier with the 
 (`{"tier": "claude"}`; `kas` when absent), and `set_choice` records only that tier's
 fingerprints: a Claude yes leaves the KAS hooks waiting (a placeholder fingerprint, so
 the legacy adopt-once path does not take it), a KAS yes covers no Claude file, and an
-off turns both off. `kirocrew project-settings allow` covers both.
+off turns both off. `kirocrew project-settings allow` covers both. The CLI is a second
+writer process, so every load-modify-write of the record holds `_store_lock`, an
+advisory lock on the record itself (`platform_compat.file_lock`, past the data on
+Windows) inside the thread lock; a missing record is created as `{}` first, and a
+zero-byte record reads as no choice. A session that took the exclusion path for the
+user's own `settings.local.json` (`_claude_local_settings_excluded`) gets no row: its
+`settingSources` is `["user"]`, so a yes would load nothing.
 
 Runs outside the dashboard name the folder too. `spec_hooks._observer_turn_spec_hooks`
 puts one `claude.projectSettings[<folder>]` key per held folder in `TurnSpecHooks.lost`

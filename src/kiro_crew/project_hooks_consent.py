@@ -22,18 +22,22 @@ The record is ``project_hooks_consent.json`` on the keystone floor
 (``config.loader_locations.project_hooks_consent_path``): neither the agent's file
 tools nor its sandboxed shell can write it. The writers are the owner-gated
 ``/api/project-hooks/consent`` handler (:func:`set_choice`) and the gateway's
-once-per-folder notice mark (:func:`mark_kiro_cli_notice_shown`), plus the
-gateway's one-time fingerprint of a saved ``on`` (:func:`crew_choice`). Every read
+once-per-folder notice mark (:func:`mark_kiro_cli_notice_shown`), the gateway's
+one-time fingerprint of a saved ``on`` (:func:`crew_choice`), and
+``kirocrew project-settings`` from the owner's own terminal, a second process. Each
+load-modify-write holds :func:`_store_lock`, a lock across processes. Every read
 fails soft to "no choice".
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +55,53 @@ SOURCE_KIRO_CLI = "kiro_cli"
 _MAX_FOLDERS = 1000
 
 _LOCK = threading.Lock()
+#: Where on Windows the cross-process lock sits: past any byte the record holds, so
+#: a reader of the record is never refused (``platform_log_append`` does the same).
+_WIN_LOCK_OFFSET = 1 << 30
+
+
+@contextlib.contextmanager
+def _store_lock() -> Iterator[None]:
+    """Serialize a load-modify-write of the record across threads AND processes.
+
+    The gateway and ``kirocrew project-settings`` both write the record, so a thread
+    lock alone would let one write back a stale copy over the other's change (a
+    revocation included). The lock is taken on the record itself, which keeps its
+    inode (:func:`_write`), so no new file sits beside it. A missing record is
+    created as ``{}`` first, which reads as no choice, like a missing one. Raises
+    ``OSError`` when the lock cannot be taken; callers already treat that as a
+    failed write.
+    """
+    import stat
+
+    from kiro_crew.platform_compat import file_lock
+
+    with _LOCK:
+        path = project_hooks_consent_path()
+        flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            fd = os.open(path, flags)
+        else:
+            try:
+                _overwrite(fd, b"{}")
+            except BaseException:
+                # Absent again, as before this call (closed first for Windows).
+                os.close(fd)
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+                raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError(f"refusing to lock {path.name}: not a single-link regular file")
+            with file_lock(fd, exclusive=True, win_offset=_WIN_LOCK_OFFSET):
+                yield
+        finally:
+            os.close(fd)
+
 
 #: The Claude Code settings files under ``<folder>/.claude`` a Claude session loads
 #: unprompted (setting sources ``project`` and ``local``). An ``on`` covers each one
@@ -91,7 +142,7 @@ def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
 def _load() -> dict[str, Any]:
     """The whole record, through the ONE reader every caller uses.
 
-    Only a missing file reads as empty (no Crew choice anywhere). Anything else
+    Only a missing or zero-byte file reads as empty (no Crew choice anywhere). Anything else
     that is not exactly the shape this module writes -- an unreadable file, bad
     UTF-8 or JSON, a non-object, a ``folders`` that is not an object of ``on`` /
     ``off``, a ``kiro_cli_notified`` that is not a list of strings -- raises
@@ -106,6 +157,9 @@ def _load() -> dict[str, Any]:
         return {}
     except (OSError, ValueError) as exc:
         raise StoreUnreadable(f"project-hooks consent store cannot be read: {exc}") from exc
+    if not text:
+        # :func:`_store_lock` creates the record empty, then writes ``{}``.
+        return {}
     try:
         doc = json.loads(text)
     except ValueError as exc:
@@ -206,6 +260,22 @@ UNREADABLE = "unreadable"
 STALE = "stale"
 
 
+def _adopt_fingerprint(key: str, current: str) -> None:
+    """Record *current* for a saved ``on`` that has no fingerprint yet. Best effort:
+    re-read under :func:`_store_lock`, so a change another writer saved since the
+    caller's read (an ``off`` included) is kept, and any failure leaves it for the
+    next read."""
+    try:
+        with _store_lock():
+            doc = _load()
+            if doc.get("folders", {}).get(key) != ON or key in doc.get("hook_fingerprints", {}):
+                return
+            doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: current}
+            _write(doc)
+    except Exception:  # noqa: BLE001 - adopting is retried on the next read
+        logger.debug("could not record the project-hooks fingerprint", exc_info=True)
+
+
 def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
     """:func:`crew_choice` for a resolved *key*. A saved ``on`` leaves the scan it was
     checked against in *seen*, whether it matched or not, so a caller fires exactly
@@ -225,16 +295,12 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
                 logger.warning("could not read the folder's hooks; project hooks stay off")
                 return STALE
             stored = doc.get("hook_fingerprints", {}).get(key)
-            if stored is None:
-                doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: current}
-                try:
-                    _write(doc)
-                except OSError:
-                    logger.debug("could not record the project-hooks fingerprint", exc_info=True)
-                stored = current
     except StoreUnreadable:
         logger.warning("project-hooks consent store is unreadable; project hooks stay off")
         return UNREADABLE
+    if stored is None:
+        _adopt_fingerprint(key, current)
+        stored = current
     if seen is not None:
         seen[:] = scanned
     if stored != current:
@@ -478,7 +544,7 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool, tier: str | None =
     key = folder_key(folder)
     if key is None:
         raise ValueError("folder is not an existing directory")
-    with _LOCK:
+    with _store_lock():
         doc = _load()
         folders = dict(doc.get("folders", {}))
         if key not in folders and len(folders) >= _MAX_FOLDERS:
@@ -518,7 +584,7 @@ def mark_kiro_cli_notice_shown(folder: str | os.PathLike[str]) -> bool:
     if key is None:
         return False
     try:
-        with _LOCK:
+        with _store_lock():
             doc = _load()
             shown = list(doc.get("kiro_cli_notified", []))
             if key in shown:

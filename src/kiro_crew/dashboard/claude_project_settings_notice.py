@@ -84,6 +84,12 @@ async def surface_claude_project_settings(state: Any, slot: Any, client: Any) ->
             return
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         return
+    if getattr(client, "_claude_local_settings_excluded", False) is True or (
+        getattr(client, "_session_mcp_excludes_local", False) is True
+    ):
+        # This session leaves every project tier out for the user's own
+        # settings.local.json, so a yes would load nothing: no Turn on to offer.
+        return
     await _surface_for_folder(state, slot, getattr(client, "cwd", ""))
 
 

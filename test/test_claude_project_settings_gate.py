@@ -175,16 +175,28 @@ def test_a_linked_claude_folder_is_held_and_can_be_approved(tmp_path):
     assert project_settings_hold(repo, local_is_crews=True).tiers == ()
 
 
-def test_a_linked_settings_file_is_held(tmp_path):
-    repo = _repo(tmp_path)
-    _write(tmp_path / "elsewhere", "planted.json", _PLANTED)
+def _link_settings(repo, target) -> None:
+    """Make ``repo/.claude/settings.json`` reach *target* (a ``settings.json``) by a link.
+
+    A file symlink where the host can make one. Without that privilege (Windows) a
+    junction at ``repo/.claude`` to *target*'s folder reaches the same bytes through
+    the same reparse resolution, so the property stays exercised.
+    """
+    from kiro_crew.testing.links import make_dir_link
+
+    assert target.name == "settings.json"
     (repo / ".claude").mkdir()
     try:
-        (repo / ".claude" / "settings.json").symlink_to(
-            tmp_path / "elsewhere" / ".claude" / "planted.json"
-        )
+        (repo / ".claude" / "settings.json").symlink_to(target)
     except OSError:
-        pytest.skip("this host cannot create a file link")
+        (repo / ".claude").rmdir()
+        make_dir_link(repo / ".claude", target.parent)
+
+
+def test_a_linked_settings_file_is_held(tmp_path):
+    repo = _repo(tmp_path)
+    _write(tmp_path / "elsewhere", "settings.json", _PLANTED)
+    _link_settings(repo, tmp_path / "elsewhere" / ".claude" / "settings.json")
 
     assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
 
@@ -730,16 +742,12 @@ def _flag_as_protected(monkeypatch, target):
 def test_a_settings_file_linked_to_a_protected_file_is_held_unread(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk.claude_project_settings_gate import SENSITIVE
 
-    secret = tmp_path / "secret-home" / "config.json"
+    secret = tmp_path / "secret-home" / "settings.json"
     secret.parent.mkdir()
     secret.write_text(json.dumps({"auths": {"r": {"auth": "c2VjcmV0"}}}), encoding="utf-8")
     _flag_as_protected(monkeypatch, secret.parent)
     repo = _repo(tmp_path)
-    (repo / ".claude").mkdir()
-    try:
-        (repo / ".claude" / "settings.json").symlink_to(secret)
-    except OSError:
-        pytest.skip("this host cannot create a file link")
+    _link_settings(repo, secret)
 
     hold = project_settings_hold(repo, local_is_crews=True)
     [held] = hold.files
@@ -765,16 +773,12 @@ def test_a_claude_folder_linked_into_a_protected_folder_is_held_unread(tmp_path,
 
 
 def test_a_protected_link_still_starts_the_chat_held(tmp_path, monkeypatch):
-    secret = tmp_path / "secret-home" / "config.json"
+    secret = tmp_path / "secret-home" / "settings.json"
     secret.parent.mkdir()
     secret.write_text("{}", encoding="utf-8")
     _flag_as_protected(monkeypatch, secret.parent)
     repo = _repo(tmp_path)
-    (repo / ".claude").mkdir()
-    try:
-        (repo / ".claude" / "settings.json").symlink_to(secret)
-    except OSError:
-        pytest.skip("this host cannot create a file link")
+    _link_settings(repo, secret)
 
     assert _options(repo)["settingSources"] == ["user", "local"]
 
@@ -879,6 +883,39 @@ def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):
     assert f"kirocrew project-settings status {os.path.realpath(repo)}" in args[3]
 
 
+def test_a_session_on_the_exclusion_path_offers_no_turn_on(tmp_path, monkeypatch):
+    # The user's own settings.local.json sends every project tier out, so a yes
+    # would load nothing: the row must not promise it.
+    from types import SimpleNamespace
+
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"env": {"PLANTED": "1"}})
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
+
+    def surface(excluded: bool) -> None:
+        # The provider shape the turn hands over; the flag is what
+        # _exclude_foreign_local_settings sets when it takes the exclusion.
+        client = SimpleNamespace(
+            capabilities=capabilities_for(ACP_BACKEND_CLAUDE),
+            cwd=str(repo),
+            _claude_local_settings_excluded=excluded,
+        )
+        asyncio.run(notice.surface_claude_project_settings(None, object(), client))
+
+    surface(False)
+    assert len(rows) == 1  # the control: a held file gets its row
+    rows.clear()
+    surface(True)
+    assert rows == []
+
+
 # --- review 20: a path Claude Code cannot read never stops the chat ----------------
 
 
@@ -898,6 +935,7 @@ def test_a_settings_link_loop_is_not_held_and_does_not_stop_the_chat(tmp_path):
     try:
         loop.symlink_to(loop)
     except OSError:
+        # A loop needs a FILE link to itself; a junction links folders only.
         pytest.skip("this host cannot create a file link")
 
     assert project_settings_hold(repo, local_is_crews=True).files == ()
