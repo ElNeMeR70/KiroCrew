@@ -33,7 +33,8 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
 from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.security import is_sensitive_path, path_contains_sensitive
 
 # ── Agent-template skill mapping (skill:// resources <-> catalog keys) ──
 
@@ -90,6 +91,7 @@ def _collect_skills_under(
     depth: int,
     allow_leaf_symlink: bool = False,
     mtimes: dict[Path, int | None] | None = None,
+    secret_free: Path | None = None,
 ) -> None:
     """Add every ``<dir>/SKILL.md`` at or under *directory* to *out*.
 
@@ -101,7 +103,20 @@ def _collect_skills_under(
     Without that agreement an escaping leaf would be enumerated as a phantom key
     the resolver refuses, and its ``skill://`` URI would name a file outside the
     root.
-    Sensitive paths are rejected before and after symlink resolution.
+    Sensitive paths are rejected by both spellings, the one listed and the one it
+    resolves to.
+
+    *secret_free*, when given, is the canonical path of *directory*, and
+    :func:`_walk_skill_root` found that no sensitive location lies at or under the
+    tree it heads, by either spelling of its root. An entry that is no link and
+    resolves to exactly that path plus its own name sits inside the tree under both
+    spellings, so it cannot be sensitive, and neither can a ``SKILL.md`` in it that
+    resolves to the entry plus ``SKILL.md``. Their own decisions would repeat that
+    answer, one resolver round trip each, so they are skipped, as
+    ``file_api.project_tree`` skips them for a directory it decided once. A link is
+    still asked about before it is resolved, and so is a name the gate judges by its
+    spelling (:func:`_asked_by_name`). An entry that resolved anywhere else is asked
+    about too.
 
     *mtimes*, when given, receives the modification time of every directory
     this walk reads -- *directory* itself and each skill directory whose
@@ -120,7 +135,12 @@ def _collect_skills_under(
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir():
             continue
-        if is_sensitive_path(str(entry)):
+        covered = (
+            secret_free is not None
+            and not _asked_by_name(entry.name)
+            and not is_link_or_junction(entry)
+        )
+        if not covered and is_sensitive_path(str(entry)):
             continue
         try:
             parent_resolved = entry.parent.resolve(strict=True)
@@ -130,6 +150,10 @@ def _collect_skills_under(
             # others, and this walk answers a request: an entry whose identity
             # cannot be established is skipped like any other uncontainable one,
             # never propagated as a 500 (matching :func:`_resolved_set`).
+            continue
+        inside = covered and secret_free is not None and entry_resolved == secret_free / entry.name
+        if covered and not inside and is_sensitive_path(str(entry)):
+            # A link the lstat above did not see (a later swap): asked about as a link is.
             continue
         if not _path_at_or_under(parent_resolved, root_resolved):
             continue
@@ -143,13 +167,22 @@ def _collect_skills_under(
                 target = skill_md.resolve(strict=True)
             except (OSError, RuntimeError):
                 continue
-            if is_sensitive_path(str(target)):
+            in_tree = inside and target == entry_resolved / "SKILL.md"
+            if not in_tree and is_sensitive_path(str(target)):
                 continue
             # First root wins, matching _skill_key_roots precedence.
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
         else:
             _collect_skills_under(
-                entry, root, root_resolved, prefix, out, depth - 1, allow_leaf_symlink, mtimes
+                entry,
+                root,
+                root_resolved,
+                prefix,
+                out,
+                depth - 1,
+                allow_leaf_symlink,
+                mtimes,
+                entry_resolved if inside else None,
             )
 
 
@@ -209,9 +242,9 @@ def walk_skill_catalog(state: DashboardState, session_key: str = "") -> SkillCat
     :meth:`SkillCatalogSnapshot.changed` needs. A caller that must answer off a
     catalog some time after it walked (the agent PATCH's receipt) keeps the
     snapshot and re-walks only when the check says the roots moved. The check is
-    worth carrying because a walk is two orders of magnitude dearer than it: each
-    entry passes the sensitive-path check on top of its ``resolve`` calls, so a
-    200-skill tree walks in hundreds of milliseconds and re-checks in about one
+    worth carrying because a walk resolves every entry, and asks the sensitive-path
+    question of each one under a root that holds a secret or reached through a
+    link, while the re-check only stats directories
     (``test/skill_catalog_walk_bench.py`` measures both).
     """
     catalog: dict[str, Path] = {}
@@ -242,6 +275,38 @@ def _walk_skill_root(
     except OSError:
         mtimes[root] = None
         return
+    # One question for the whole tree, asked of both spellings of the root: does a
+    # sensitive location lie under it? Asked fresh on every walk. When none does,
+    # an entry reached without a link is not asked about again (see
+    # _collect_skills_under). A stall answers True, so every entry is asked. The gate
+    # expands ``$VAR`` and ``%VAR%`` in the root's own spelling too, so such a root has
+    # every entry asked. The sensitive locations are read live (config, installed
+    # apps), so both questions are asked again once the tree is read: a root that now
+    # lies in a sensitive location lists nothing, as the opening check would, and one
+    # that now holds one is walked again with every entry asked.
+    spelled = any("$" in str(form) or "%" in str(form) for form in (root, root_resolved))
+    holds_secret = spelled or _root_holds_secret(root, root_resolved)
+    secret_free = None if holds_secret else root_resolved
+    found: dict[str, Path] = {}
+    _collect_root(root, root_resolved, prefix, found, mtimes, secret_free)
+    if secret_free is not None:
+        if is_sensitive_path(str(root)):
+            return
+        if _root_holds_secret(root, root_resolved):
+            found = {}
+            _collect_root(root, root_resolved, prefix, found, mtimes, None)
+    for key, skill_md in found.items():
+        out.setdefault(key, skill_md)
+
+
+def _collect_root(
+    root: Path,
+    root_resolved: Path,
+    prefix: str,
+    out: dict[str, Path],
+    mtimes: dict[Path, int | None],
+    secret_free: Path | None,
+) -> None:
     _collect_skills_under(
         root,
         root,
@@ -251,6 +316,7 @@ def _walk_skill_root(
         _SKILL_NEST_DEPTH,
         prefix == LEAF_SYMLINK_PREFIX,
         mtimes,
+        secret_free,
     )
 
 
@@ -282,6 +348,27 @@ def package_skill_catalog(project_dir: Path | None = None) -> dict[str, Path]:
             _walk_skill_root("", root, claimed, {})
     folded = _walk_package_roots(_edition_package_roots(canonical), {})
     return {key: skill_md for key, skill_md in folded.items() if key not in claimed}
+
+
+def _root_holds_secret(root: Path, root_resolved: Path) -> bool:
+    """Whether a sensitive location lies under *root* by either of its spellings.
+
+    The gate already resolves *root* itself, so the resolved spelling adds an answer
+    only where its own resolution was skipped or failed, as for a Windows UNC root.
+    """
+    if path_contains_sensitive(str(root)):
+        return True
+    return root_resolved != root and path_contains_sensitive(str(root_resolved))
+
+
+def _asked_by_name(name: str) -> bool:
+    """Whether the gate can judge a folder named *name* by its spelling alone.
+
+    It fences a ``.tmp`` name directly in a scratch root by name, and it expands
+    ``$VAR`` and ``%VAR%`` in the path it is handed, so no answer about the tree
+    covers such a name.
+    """
+    return name.casefold().endswith(".tmp") or "$" in name or "%" in name
 
 
 def enumerate_skill_catalog(state: DashboardState, session_key: str = "") -> dict[str, Path]:

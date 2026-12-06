@@ -178,8 +178,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SKILL_FILE_MAX_BYTES,
         SKILL_TREE_MAX_ENTRIES,
         SkillCatalogSnapshot,
+        _asked_by_name,
+        _collect_root,
         _collect_skills_under,
         _dir_mtime_ns,
+        _root_holds_secret,
         _skill_key_roots,
         _walk_package_roots,
         _walk_skill_root,
@@ -297,7 +300,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags  # noqa: F401
     from kiro_crew.messaging.privacy_mode import is_incognito as is_thread_incognito  # noqa: F401
     from kiro_crew.messaging.privacy_mode import is_temporary as is_thread_temporary  # noqa: F401
+    from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
+    from kiro_crew.security import path_contains_sensitive  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
     from kiro_crew.skill_package_key import _HEX  # noqa: F401
