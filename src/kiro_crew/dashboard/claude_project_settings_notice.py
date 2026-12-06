@@ -93,7 +93,7 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
 
 
 def _cut(name: str) -> str:
-    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _cut_hook_command
+    from kiro_crew.dashboard.chat_runner import _cut_hook_command
 
     return _cut_hook_command(name)
 
