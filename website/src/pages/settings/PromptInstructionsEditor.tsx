@@ -8,8 +8,10 @@
  * in the box; Save commits it like any other edit. "See the full prompt" shows the
  * whole prompt with the text box's instructions in place, the fixed parts included.
  */
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { SettingsField } from '../../components/settings'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 
@@ -43,6 +45,12 @@ export function PromptInstructionsEditor({
 }: PromptInstructionsEditorProps) {
   const controlId = useId()
   const shown = value || defaultText
+  // The leave-guard's Discard runs after an await, so it reads the saved text
+  // through this ref to use the latest one: a save that settles while the dialog
+  // is open publishes a new saved value, and Discard must restore that, not the
+  // value captured when the guard opened.
+  const shownRef = useRef(shown)
+  shownRef.current = shown
   const [draft, setDraft] = useState(shown)
   const [syncedShown, setSyncedShown] = useState(shown)
   // True once the user changes the box, until a save they started succeeds. A
@@ -61,11 +69,32 @@ export function PromptInstructionsEditor({
     setDraft(text)
     setEdited(true)
   }
+  // Ask before a tab switch or navigation drops the draft. The guard must
+  // answer at once and the themed dialog cannot, so it refuses while the dialog
+  // asks; Discard puts the box back to the saved text and finishes the leave
+  // through `proceed` when the layout can replay it, otherwise the person
+  // repeats the click. The second argument arms the browser Back guard.
+  const { confirm, confirmDialog } = useConfirm()
+  const dirty = edited && stored !== value
+  useSidePanelLeaveGuard(proceed => {
+    if (!dirty) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard) return
+      setDraft(shownRef.current)
+      setEdited(false)
+      proceed?.()
+    })
+    return false
+  }, dirty)
   // A failed save keeps `edited`, so the draft stays the box's until it is saved.
   const save = () => onSave(stored).then(() => setEdited(false), () => {})
 
   return (
     <SettingsField label={label} hint={hint} configKey={configKey} controlId={controlId}>
+      {confirmDialog}
       <textarea
         id={controlId}
         value={draft}
