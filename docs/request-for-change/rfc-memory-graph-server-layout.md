@@ -191,10 +191,10 @@ scoping as today's graph route, and none of it is tied to a renderer:
 | `GET /api/memory/graph/overview?store=` | clusters with position, radius and count, plus totals, bounds, `layout` and `revision` (moves whenever a node page could differ, so the browser reads nodes again only then); while the first build runs, `building` with `progress`, how far that build is from 0 to below 1, and its phase, row count and, in a counted phase, `done`/`total`, once it wrote its status |
 | `GET /api/memory/graph/nodes?store=&bbox=&kinds=&cursor=&limit=` | nodes in the box, heaviest first, at most 2,000 per page, with a cursor |
 | `GET /api/memory/graph/search?store=&q=&mode=&kind=` | id and position of every record the Memories list lists for the same words |
-| `GET /api/memory/graph/select?store=&bbox=&kind=` | how many nodes the box holds, loaded or not |
+| `POST /api/memory/graph/select?store=` | how many nodes the box holds, loaded or not; the body names one box per disc it covers (`boxes`), with `kinds`, `q` and `mode` |
 
 "View in Memories" for a box selection sends the box itself to the list
-(`GET /api/memory/records?box=…&box_kinds=…`). The list resolves it against the
+(`POST /api/memory/records`, the disc boxes in the body). The list resolves it against the
 same layout, so a selection of any size reaches the list without sending its ids.
 
 Search reuses the Memories list's own search, so the list and the graph never
