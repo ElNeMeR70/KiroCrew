@@ -31,12 +31,12 @@ _PLANTED = {
 
 
 @pytest.fixture(autouse=True)
-def _store(monkeypatch, tmp_path):
+def _store(_floor_monkeypatch, tmp_path):
     store = tmp_path / "crew-home" / "project_hooks_consent.json"
     store.parent.mkdir()
-    monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
-    monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
-    monkeypatch.setattr(
+    _floor_monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+    _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
     )
 
