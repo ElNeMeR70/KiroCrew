@@ -1375,10 +1375,11 @@ inline like any held file's, and its yes is bound to a sha256 of its bytes
 it, that resolves to a protected path (`links_to_sensitive`, on
 `security.is_sensitive_canonical_path`) is never read, hashed or shown: its row names
 only the reason (`SENSITIVE`). When a held file's `deny` / `ask` rules cannot be read
-safely (`SENSITIVE`, past the size bound, a readable non-regular file, JSON nested past
+safely (`SENSITIVE`, past the size bound, a regular file that cannot be read, JSON nested past
 the parser's depth), leaving its tier out could drop them, so the session does not start
 (`ProjectSettingsHold.restrictions_unread`, an `AcpToolGateUnroutable` naming the file);
-a file this user cannot open at all is held without that, as Claude Code cannot read it
+a file this user cannot open at all, a directory or another non-regular file is held
+without that, and a link loop is not held at all, as Claude Code cannot read any of them
 either. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
 before the digests were recorded covers none of these files; kiro-cli's folder trust
 never counts.

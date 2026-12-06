@@ -841,3 +841,28 @@ def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):
     assert "meta" not in kwargs or not (kwargs.get("meta") or {}).get("project_hooks")
     assert "6 more" in args[3]
     assert f"kirocrew project-settings status {os.path.realpath(repo)}" in args[3]
+
+
+# --- review 20: a path Claude Code cannot read never stops the chat ----------------
+
+
+def test_a_settings_directory_does_not_stop_the_chat(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude" / "settings.json").mkdir(parents=True)
+
+    hold = project_settings_hold(repo, local_is_crews=True)
+    assert hold.restrictions_unread == ()
+    _options(repo)  # starts; no refusal
+
+
+def test_a_settings_link_loop_is_not_held_and_does_not_stop_the_chat(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    loop = repo / ".claude" / "settings.json"
+    try:
+        loop.symlink_to(loop)
+    except OSError:
+        pytest.skip("this host cannot create a file link")
+
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+    assert "settingSources" not in _options(repo)

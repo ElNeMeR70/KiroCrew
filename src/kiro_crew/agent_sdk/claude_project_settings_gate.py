@@ -212,15 +212,29 @@ def links_to_sensitive(path: Path) -> bool:
 
     Judged on the fully resolved path, as the seed writer judges its own target
     (``security.is_sensitive_canonical_path``). A path that cannot be resolved (a
-    link loop) answers True. Blocking: call it off the loop.
+    link loop) answers False: nothing can be read through it, Claude Code included.
+    Blocking: call it off the loop.
     """
     from kiro_crew.security import is_sensitive_canonical_path
 
     try:
         real = path.resolve()
     except (OSError, RuntimeError):
-        return True
+        return False
     return is_sensitive_canonical_path(str(real))
+
+
+def _link_loop(path: Path) -> bool:
+    """Whether *path* is a link loop, which no reader can open."""
+    try:
+        path.resolve(strict=True)
+    except RuntimeError:
+        return True
+    except OSError as exc:
+        import errno
+
+        return exc.errno == errno.ELOOP
+    return False
 
 
 def _read_large(path: Path) -> bytes | None:
@@ -364,6 +378,9 @@ def project_settings_hold(
         path = folder / ".claude" / name
         if not path.exists() and not path.is_symlink():
             continue
+        if _link_loop(path):
+            # Nothing can read a link loop, so it neither grants nor restricts.
+            continue
         if links_to_sensitive(path):
             # Never read, hashed or shown; its restrictions are unknown.
             held.append(HeldFile(tier, folder, path, (SENSITIVE,)))
@@ -380,8 +397,9 @@ def project_settings_hold(
             if large is None:
                 key = TOO_LARGE if _too_large(path) else UNREADABLE
                 held.append(HeldFile(tier, folder, path, (key,)))
-                if _readable(path):
-                    # Claude Code could read it, so its restrictions are unknown here.
+                if path.is_file() and _readable(path):
+                    # A regular file Claude Code could read: its restrictions are
+                    # unknown here. A directory or other non-regular file has none.
                     unread.append(path)
                 continue
             if _consented(folder, name, oversized_digest(path) or ""):
