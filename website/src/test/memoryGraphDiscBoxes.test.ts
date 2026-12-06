@@ -4,12 +4,13 @@
  * build's frame (discBoxes). These pin what a person sees against what the
  * server is asked, across two pictures of one build whose discs grew.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../api/client', () => ({ api: { memoryGraphNodes: vi.fn(), memoryGraphOverview: vi.fn(), memoryGraphDots: vi.fn() } }))
 
 import { api } from '../api/client'
 import shared from './fixtures/discBoxes.json'
+import { resetApiMocks } from './resetApiMocks'
 import type { GraphBbox } from '../api/client/memory'
 import { discShifts, touching } from '../pages/overview/memoryGraph/discPack'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
@@ -37,6 +38,11 @@ function picture(grow: number): Picture {
     clusters: Int32Array.from(clusters), weights: new Float64Array(ids.length).fill(1), shifts: discShifts(topics),
   }
 }
+
+
+// Each test starts from its own answers: a test that reads `mock.calls` whole would
+// otherwise see the calls of every test before it, so its verdict hung on the order.
+beforeEach(() => { resetApiMocks(api) })
 
 describe('a picture of discs that grew', () => {
   const p = picture(1.6)
