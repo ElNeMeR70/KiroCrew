@@ -1475,7 +1475,14 @@ user's own `settings.local.json` gets no row and no run notice: its `settingSour
 (`LLMProvider.project_settings_excluded`, from the client's
 `project_settings_excluded_cause`, or the shared runtime's harness state;
 `claude_project_settings_gate.session_excludes_project_settings`). Held rules and
-switches are deduplicated with ordered dicts, so a long rule list stays linear.
+switches are deduplicated with ordered dicts, so a long rule list stays linear; the row
+is built off the loop and its sentence names at most `_KEYS_NAMED` keys, counting the
+rest. When a held file leaves its tier out, the deny / ask rules and switches of the
+other files in that tier it took out (a work dir's own `settings.local.json` under a
+held root one) ride inline too; their approved grants wait for the other file's yes.
+`kirocrew project-settings` prints a path, key, value or command that holds a control
+or invisible character with every non-ASCII character escaped (`_shown`), so nothing
+in it is hidden or cut.
 
 Runs outside the dashboard name the folder too. `spec_hooks._observer_turn_spec_hooks`
 puts one `claude.projectSettings[<folder>]` key per held folder in `TurnSpecHooks.lost`

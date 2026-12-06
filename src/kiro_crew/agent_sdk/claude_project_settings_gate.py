@@ -515,6 +515,11 @@ def project_settings_hold(
     carried: dict[tuple[str, str], None] = {}
     switches: dict[tuple[str, object], None] = {}
     unread: list[Path] = []
+    # Files read and not held: when another file holds their tier out, their own
+    # deny / ask rules and switches still apply (below).
+    # shortcut: such a file's approved grants wait until the other file is approved
+    # too; carry them inline if one tier ever holds two approvable files often.
+    loaded: list[tuple[str, dict[str, Any] | None]] = []
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
         if not path.exists() and not path.is_symlink():
@@ -544,6 +549,7 @@ def project_settings_hold(
                     unread.append(path)
                 continue
             if _consented(folder, name, oversized_digest(path) or ""):
+                loaded.append((tier, _parse(large)))
                 continue
             # Parsed only for its restrictions; nothing else of it is shown or used.
             if _too_deep(large):
@@ -562,6 +568,7 @@ def project_settings_hold(
         )
         digest = granting_digest(raw, local_untrusted=local_untrusted)
         if not keys or _consented(folder, name, digest):
+            loaded.append((tier, data))
             continue
         if _too_deep(raw):
             unread.append(path)
@@ -571,6 +578,11 @@ def project_settings_hold(
         held.append(HeldFile(tier, folder, path, keys, hooks, values, shown))
         carried.update(dict.fromkeys(_restrictions(data)))
         switches.update(dict.fromkeys(_switches(data)))
+    held_tiers = {f.tier for f in held}
+    for tier, data in loaded:
+        if tier in held_tiers:
+            carried.update(dict.fromkeys(_restrictions(data)))
+            switches.update(dict.fromkeys(_switches(data)))
     return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread), tuple(switches))
 
 

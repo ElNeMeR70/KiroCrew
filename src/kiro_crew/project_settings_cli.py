@@ -49,6 +49,22 @@ def _audit(outcome: str, folder: str) -> None:
         pass
 
 
+def _shown(value: object) -> str:
+    """*value* as one terminal line that reads as it is written.
+
+    The repository chose these bytes, and the owner reads them here before a yes: a
+    control or invisible character (an escape sequence, a carriage return, a bidi
+    override) could make a command read as another. Such a text is printed with
+    every character beyond plain ASCII escaped, so nothing in it is hidden or cut.
+    """
+    from kiro_crew.terminal_safe import reads_as_written
+
+    text = str(value)
+    if reads_as_written(text) and "\r" not in text and "\n" not in text:
+        return text
+    return text.encode("unicode_escape").decode("ascii")
+
+
 def _status(folder: str) -> int:
     from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
     from kiro_crew.security import redact_credentials
@@ -58,15 +74,16 @@ def _status(folder: str) -> int:
         print(f"Nothing held in {folder}: its Claude Code settings load as they are.")
         return 0
     for item in held:
-        print(f"held: {item.path} sets {', '.join(item.keys)}")
+        keys = ", ".join(_shown(k) for k in item.keys)
+        print(f"held: {_shown(item.path)} sets {keys}")
         for key, value in item.values:
-            print(f"   sets {key}: {redact_credentials(value)[0]}")
+            print(f"   sets {_shown(key)}: {_shown(redact_credentials(value)[0])}")
         for event, command in item.hooks:
-            print(f"   runs on {event}: {redact_credentials(command)[0]}")
+            print(f"   runs on {_shown(event)}: {_shown(redact_credentials(command)[0])}")
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.
     for owner in dict.fromkeys(str(item.folder) for item in held):
-        print(f"To let them load: kirocrew project-settings allow {owner}")
+        print(f"To let them load: kirocrew project-settings allow {_shown(owner)}")
     return 0
 
 
@@ -112,8 +129,13 @@ def _run(args: argparse.Namespace) -> int:
             # cover (not a regular file, or past the size bound).
             for item in left:
                 owner = project_hooks_consent.folder_key(item.folder) or str(item.folder)
-                fix = f" (run: kirocrew project-settings allow {owner})" if owner != key else ""
-                print(f"❌ still held: {item.path} {', '.join(item.keys)}{fix}", file=sys.stderr)
+                fix = (
+                    f" (run: kirocrew project-settings allow {_shown(owner)})"
+                    if owner != key
+                    else ""
+                )
+                keys = ", ".join(_shown(k) for k in item.keys)
+                print(f"❌ still held: {_shown(item.path)} {keys}{fix}", file=sys.stderr)
             return 1
         print(f"✅ {key}: its settings load from the next session, until they change.")
     else:

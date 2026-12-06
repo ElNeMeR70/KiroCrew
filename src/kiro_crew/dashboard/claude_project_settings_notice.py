@@ -16,6 +16,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+#: How many held keys the row's sentence names; the rest are counted. Every value
+#: and command is still in the row's list (or, past its bound, in the CLI's status).
+_KEYS_NAMED = 20
+
 
 def claude_project_settings_text(
     paths: list[str], keys: list[str], *, on: bool, unread: list[str] | None = None
@@ -36,9 +40,12 @@ def claude_project_settings_text(
             f"ℹ This folder's Claude Code settings ({files}) are turned on. "
             "They load from your next session, until the files change."
         )
+    named = ", ".join(keys[:_KEYS_NAMED])
+    if len(keys) > _KEYS_NAMED:
+        named += f" and {len(keys) - _KEYS_NAMED} more"
     return (
         f"ℹ This folder's Claude Code settings are off in this session. {files} "
-        f"sets {', '.join(keys)}, which can run commands on this computer or approve "
+        f"sets {named}, which can run commands on this computer or approve "
         "tools without asking you. Open Show commands to read them first. Turn on "
         "loads them from your next session." + tail
     )
@@ -75,7 +82,8 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
             entry["prints"][held.path.name] = held.digest
         if held.path in getattr(hold, "restrictions_unread", ()):
             entry["unread"].append(str(held.path))
-        entry["keys"].extend(k for k in held.keys if k not in entry["keys"])
+        # A dict, not a list scan: a file can set a very large number of keys.
+        entry["keys"] = list(dict.fromkeys([*entry["keys"], *held.keys]))
         # Values first: a key's value can grant on its own, beside any hook.
         entry["rows"].extend(held.values)
         entry["rows"].extend(held.hooks)
@@ -156,7 +164,7 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         if not isinstance(work_dir, str) or not work_dir:
             return 0
         hold = await asyncio.to_thread(folder_hold, work_dir)
-        by_folder = notice_rows_by_folder(hold)
+        by_folder = await asyncio.to_thread(notice_rows_by_folder, hold)
         keys_of = {f: await asyncio.to_thread(folder_key, f) for f in by_folder}
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         logger.debug("could not check the folder's Claude settings for the notice", exc_info=True)
