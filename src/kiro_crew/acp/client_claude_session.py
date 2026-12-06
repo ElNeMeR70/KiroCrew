@@ -782,9 +782,9 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
     Read after the seed, whose ownership flags it needs: Crew's own
     ``settings.local.json`` is never held, and a session that already excludes the
     project tiers (``_claude_local_settings_excluded``) has nothing left to hold.
-    See :mod:`kiro_crew.acp.claude_project_settings_gate`.
+    See :mod:`kiro_crew.agent_sdk.claude_project_settings_gate`.
     """
-    from kiro_crew.acp.claude_project_settings_gate import (
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
         ProjectSettingsHold,
         project_settings_hold,
     )
@@ -801,6 +801,17 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
     )
     client._claude_project_settings_hold = hold
     client._claude_project_settings_seed = None
+    if hold.restrictions_unread:
+        # Leaving such a file's tier out could drop a deny or ask rule it holds.
+        names = ", ".join(str(p) for p in hold.restrictions_unread)
+        raise AcpToolGateUnroutable(
+            f"This chat didn't start: Kiro Crew could not safely read {names}, so it "
+            "cannot keep that file's deny and ask rules while its settings wait for "
+            "your yes. Make it a plain readable settings file (not a link to a "
+            "protected file, and under 32 MiB), then start a new chat.",
+            transient=False,
+            user_worded=True,
+        )
     if local_is_crews and "local" in hold.tiers:
         # The ``local`` tier is left out for the repository root's file, which also
         # drops Crew's own seed: it rides the flag tier instead, as on the exclusion.

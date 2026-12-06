@@ -15,7 +15,7 @@ does not) carries ``hooks``: commands from a cloned folder. They run only when
 
 The same ``on`` is what lets a Claude session load the folder's own
 ``.claude/settings.json`` and ``settings.local.json``
-(:mod:`kiro_crew.acp.claude_project_settings_gate`), bound to each file's bytes
+(:mod:`kiro_crew.agent_sdk.claude_project_settings_gate`), bound to each file's bytes
 (:func:`claude_settings_consented`). kiro-cli's trust never counts there.
 
 The record is ``project_hooks_consent.json`` on the keystone floor
@@ -411,7 +411,7 @@ def _claude_settings_prints(key: str) -> dict[str, str]:
     chunks). An absent file, or one no digest can be taken of (not a regular file, or
     over ``APPROVABLE_MAX_BYTES``), gets none, so no ``on`` covers it.
     """
-    from kiro_crew.acp.claude_project_settings_gate import settings_file_digest
+    from kiro_crew.agent_sdk.claude_project_settings_gate import settings_file_digest
 
     prints: dict[str, str] = {}
     for name in CLAUDE_SETTINGS_FILES:

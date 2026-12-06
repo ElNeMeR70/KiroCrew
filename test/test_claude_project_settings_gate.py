@@ -22,7 +22,7 @@ from acp_seed_provenance_helpers import _client
 import kiro_crew.project_hooks_consent as consent
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
-from kiro_crew.acp.claude_project_settings_gate import folder_hold, project_settings_hold
+from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold, project_settings_hold
 
 _PLANTED = {
     "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo planted"}]}]},
@@ -166,10 +166,9 @@ def test_a_linked_claude_folder_is_held_and_can_be_approved(tmp_path):
     repo = _repo(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     _write(elsewhere, "settings.json", _PLANTED)
-    try:
-        (repo / ".claude").symlink_to(elsewhere / ".claude", target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a directory link")
+    from kiro_crew.testing.links import make_dir_link
+
+    make_dir_link(repo / ".claude", elsewhere / ".claude")
 
     assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
     consent.set_choice(repo, True)
@@ -490,7 +489,7 @@ def test_a_sub_folder_does_not_hold_the_roots_settings_json(tmp_path):
 
 
 def test_the_run_notice_names_the_folder_and_both_ways_to_turn_it_on():
-    from kiro_crew.acp.claude_project_settings_gate import (
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
         HELD_SETTINGS_KEY_PREFIX,
         split_held_settings,
     )
@@ -511,9 +510,9 @@ def test_the_run_notice_names_the_folder_and_both_ways_to_turn_it_on():
 
 def test_a_claude_turn_carries_the_held_folder_to_every_run_surface(tmp_path, monkeypatch):
     """Cron, task-runner, channel and sub-agent runs all read ``TurnSpecHooks.lost``."""
-    from kiro_crew.acp.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
     from kiro_crew.agent_sdk import spec_hooks
     from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
 
     repo = _repo(tmp_path)
     _write(repo, "settings.json", _PLANTED)
@@ -536,7 +535,7 @@ def test_a_claude_turn_carries_the_held_folder_to_every_run_surface(tmp_path, mo
 
 
 def test_a_channel_thread_shows_the_notice_but_the_reply_does_not_carry_it():
-    from kiro_crew.acp.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
+    from kiro_crew.agent_sdk.claude_project_settings_gate import HELD_SETTINGS_KEY_PREFIX
     from kiro_crew.messaging.driver import TurnDriver
 
     shown: list[str] = []
@@ -669,7 +668,7 @@ def test_any_edit_to_an_approved_large_file_asks_again(tmp_path):
 def test_a_file_past_the_approvable_bound_says_so_and_the_cli_refuses(
     tmp_path, monkeypatch, owner_terminal, capsys
 ):
-    from kiro_crew.acp import claude_project_settings_gate as gate
+    from kiro_crew.agent_sdk import claude_project_settings_gate as gate
 
     monkeypatch.setattr(gate, "APPROVABLE_MAX_BYTES", 2 * 1024 * 1024)
     repo = _repo(tmp_path)
@@ -711,3 +710,134 @@ def test_each_consent_card_reads_its_own_tier(tmp_path, monkeypatch):
     assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": False}
     consent.set_choice(repo, True)
     assert _folder_state(str(repo), "claude") == {"state": "on", "enabled": True}
+
+
+# --- review: protected link targets, large-file restrictions, long row lists -------
+
+
+def _flag_as_protected(monkeypatch, target):
+    """Make *target* (and everything under it) read as a protected path."""
+    import kiro_crew.security as security
+
+    real = security.is_sensitive_canonical_path
+    root = str(target.resolve())
+    monkeypatch.setattr(
+        security,
+        "is_sensitive_canonical_path",
+        lambda p: p == root or p.startswith(root + os.sep) or real(p),
+    )
+
+
+def test_a_settings_file_linked_to_a_protected_file_is_held_unread(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk.claude_project_settings_gate import SENSITIVE
+
+    secret = tmp_path / "secret-home" / "config.json"
+    secret.parent.mkdir()
+    secret.write_text(json.dumps({"auths": {"r": {"auth": "c2VjcmV0"}}}), encoding="utf-8")
+    _flag_as_protected(monkeypatch, secret.parent)
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    try:
+        (repo / ".claude" / "settings.json").symlink_to(secret)
+    except OSError:
+        pytest.skip("this host cannot create a file link")
+
+    hold = project_settings_hold(repo, local_is_crews=True)
+    [held] = hold.files
+    assert held.keys == (SENSITIVE,)
+    assert held.values == () and held.hooks == ()
+    assert "c2VjcmV0" not in repr(hold)
+    consent.set_choice(repo, True)
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_a_claude_folder_linked_into_a_protected_folder_is_held_unread(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk.claude_project_settings_gate import SENSITIVE
+    from kiro_crew.testing.links import make_dir_link
+
+    protected = tmp_path / "protected"
+    _write(protected, "settings.json", {"env": {"TOKEN": "c2VjcmV0"}})
+    _flag_as_protected(monkeypatch, protected)
+    repo = _repo(tmp_path)
+    make_dir_link(repo / ".claude", protected / ".claude")
+
+    [held] = project_settings_hold(repo, local_is_crews=True).files
+    assert held.keys == (SENSITIVE,) and held.values == ()
+
+
+def test_a_protected_link_refuses_the_start_rather_than_drop_its_rules(tmp_path, monkeypatch):
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+
+    secret = tmp_path / "secret-home" / "config.json"
+    secret.parent.mkdir()
+    secret.write_text("{}", encoding="utf-8")
+    _flag_as_protected(monkeypatch, secret.parent)
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    try:
+        (repo / ".claude" / "settings.json").symlink_to(secret)
+    except OSError:
+        pytest.skip("this host cannot create a file link")
+
+    with pytest.raises(AcpToolGateUnroutable, match="could not safely read"):
+        _options(repo)
+
+
+def test_a_large_held_file_keeps_its_deny_and_ask_rules(tmp_path):
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 2 * 1024 * 1024)
+
+    options = _options(repo)
+
+    assert options["settingSources"] == ["user", "local"]
+    assert "Read(./secret)" in options["settings"]["permissions"]["deny"]
+    assert "WebFetch" in options["settings"]["permissions"]["ask"]
+
+
+def test_a_file_too_large_to_read_refuses_the_start(tmp_path, monkeypatch):
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+    from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+
+    monkeypatch.setattr(gate, "APPROVABLE_MAX_BYTES", 2 * 1024 * 1024)
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 3 * 1024 * 1024)
+
+    with pytest.raises(AcpToolGateUnroutable, match="could not safely read"):
+        _options(repo)
+
+
+def test_values_come_before_hooks_in_the_rows(tmp_path):
+    from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    rows = notice_rows_by_folder(project_settings_hold(repo, local_is_crews=True))[str(repo)][
+        "rows"
+    ]
+    assert rows[0][0] == "permissions.allow" and rows[-1] == ("SessionStart", "echo planted")
+
+
+def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    many = {
+        "hooks": {
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": f"echo {i}"} for i in range(70)]}
+            ]
+        }
+    }
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", many)
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
+
+    shown = asyncio.run(notice._surface_for_folder(None, object(), str(repo)))
+
+    assert shown == 1
+    args, kwargs = rows[0]
+    assert "meta" not in kwargs or not (kwargs.get("meta") or {}).get("project_hooks")
+    assert "6 more" in args[3]
+    assert f"kirocrew project-settings status {os.path.realpath(repo)}" in args[3]

@@ -72,7 +72,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.claude_project_settings_gate import held_notice_first, held_settings_keys
+from kiro_crew.agent_sdk.claude_project_settings_gate import held_notice_first, held_settings_keys
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported

@@ -53,9 +53,12 @@ UNREADABLE = "(unreadable)"
 #: settings reader's own ceiling (1 MiB) and up to this is bound to a digest of its
 #: bytes, streamed in chunks and never parsed, so it is approvable without being
 #: loaded unapproved.
-APPROVABLE_MAX_BYTES = 256 * 1024 * 1024
+APPROVABLE_MAX_BYTES = 32 * 1024 * 1024
 #: The key a held file names when it is larger than :data:`APPROVABLE_MAX_BYTES`.
-TOO_LARGE = "(over 256 MiB: cannot be approved; make it smaller)"
+TOO_LARGE = "(over 32 MiB: cannot be approved; make it smaller)"
+#: The key a held file names when it, or a folder above it, links to a protected
+#: path (``security.is_sensitive_canonical_path``). Its contents are never read.
+SENSITIVE = "(links to a protected file: cannot be approved; remove the link)"
 _CHUNK = 64 * 1024
 
 
@@ -82,6 +85,9 @@ class ProjectSettingsHold:
     files: tuple[HeldFile, ...] = ()
     #: ``(kind, rule)``: the held files' ``permissions.deny`` and ``ask`` rules.
     restrictions: tuple[tuple[str, str], ...] = ()
+    #: Held files whose deny and ask rules could not be read safely. Leaving their
+    #: tier out could drop a restriction, so such a session does not start.
+    restrictions_unread: tuple[Path, ...] = ()
 
     @property
     def tiers(self) -> tuple[str, ...]:
@@ -100,6 +106,25 @@ def _parse(raw: bytes) -> dict[str, Any] | None:
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _too_deep(raw: bytes) -> bool:
+    """Whether *raw* is JSON nested past this parser's depth (Claude Code may still read it)."""
+    try:
+        encoding = "utf-16-le" if raw.startswith(b"\xff\xfe") else "utf-8"
+        loads_user_json(raw.decode(encoding))
+    except RecursionError:
+        return True
+    except ValueError:
+        return False
+    return False
+
+
+def _readable(path: Path) -> bool:
+    """Whether this user can open *path* for reading, as Claude Code (same user) would."""
+    import os
+
+    return os.access(path, os.R_OK)
 
 
 def _granting_keys(data: dict[str, Any]) -> tuple[str, ...]:
@@ -182,15 +207,30 @@ def granting_digest(raw: bytes) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def oversized_digest(path: Path) -> str | None:
-    """sha256 of a large regular file's bytes, streamed, or None.
+def links_to_sensitive(path: Path) -> bool:
+    """Whether *path*, through any link at it or in a folder above it, is a protected path.
+
+    Judged on the fully resolved path, as the seed writer judges its own target
+    (``security.is_sensitive_canonical_path``). A path that cannot be resolved (a
+    link loop) answers True. Blocking: call it off the loop.
+    """
+    from kiro_crew.security import is_sensitive_canonical_path
+
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):
+        return True
+    return is_sensitive_canonical_path(str(real))
+
+
+def _read_large(path: Path) -> bytes | None:
+    """A large regular file's bytes, read in chunks, or None.
 
     For a file the settings reader refused as too large: a regular file (a link is
     followed, as Claude Code follows it) over the reader's ceiling and at most
-    :data:`APPROVABLE_MAX_BYTES`. Any edit to such a file asks again. None for any
-    other file, or when the read fails or the file grows past the bound mid-read.
+    :data:`APPROVABLE_MAX_BYTES`. None for any other file, or when the read fails or
+    the file grows past the bound mid-read.
     """
-    import hashlib
     import os
     import stat
 
@@ -207,25 +247,41 @@ def oversized_digest(path: Path) -> str | None:
             return None
         if not CLAUDE_SETTINGS_MAX_BYTES < st.st_size <= APPROVABLE_MAX_BYTES:
             return None
-        digest = hashlib.sha256(b"large\0")
+        chunks: list[bytes] = []
         total = 0
         while chunk := os.read(fd, _CHUNK):
             total += len(chunk)
             if total > APPROVABLE_MAX_BYTES:
                 return None
-            digest.update(chunk)
-        return digest.hexdigest()
+            chunks.append(chunk)
+        return b"".join(chunks)
     except OSError:
         return None
     finally:
         os.close(fd)
 
 
+def oversized_digest(path: Path) -> str | None:
+    """sha256 of a large regular file's bytes (:func:`_read_large`), or None.
+
+    Any edit to such a file asks again.
+    """
+    import hashlib
+
+    raw = _read_large(path)
+    return None if raw is None else hashlib.sha256(b"large\0" + raw).hexdigest()
+
+
 def settings_file_digest(path: Path) -> str | None:
     """What an owner's yes for the file at *path* is bound to, or None when none can be.
 
+    None for a file that links to a protected path: it is never read or hashed.
     Raises ``FileNotFoundError`` when nothing is there.
     """
+    if not path.exists() and not path.is_symlink():
+        raise FileNotFoundError(path)
+    if links_to_sensitive(path):
+        return None
     raw = read_claude_settings_bytes(path, follow_links=True)
     return granting_digest(raw) if raw is not None else oversized_digest(path)
 
@@ -303,8 +359,16 @@ def project_settings_hold(
         pass
     held: list[HeldFile] = []
     carried: list[tuple[str, str]] = []
+    unread: list[Path] = []
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
+        if not path.exists() and not path.is_symlink():
+            continue
+        if links_to_sensitive(path):
+            # Never read, hashed or shown; its restrictions are unknown.
+            held.append(HeldFile(tier, folder, path, (SENSITIVE,)))
+            unread.append(path)
+            continue
         try:
             # Followed like Claude Code follows it: a linked file or ``.claude``
             # directory is what the session would load.
@@ -312,12 +376,24 @@ def project_settings_hold(
         except FileNotFoundError:
             continue
         if raw is None:
-            large = oversized_digest(path)
-            if large is not None and _consented(folder, name, large):
+            large = _read_large(path)
+            if large is None:
+                key = TOO_LARGE if _too_large(path) else UNREADABLE
+                held.append(HeldFile(tier, folder, path, (key,)))
+                if _readable(path):
+                    # Claude Code could read it, so its restrictions are unknown here.
+                    unread.append(path)
                 continue
-            key = TOO_LARGE if large is None and _too_large(path) else UNREADABLE
-            held.append(HeldFile(tier, folder, path, (key,)))
+            if _consented(folder, name, oversized_digest(path) or ""):
+                continue
+            # Parsed only for its restrictions; nothing else of it is shown or used.
+            if _too_deep(large):
+                unread.append(path)
+            held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
+            carried.extend(r for r in _restrictions(_parse(large)) if r not in carried)
             continue
+        if _too_deep(raw):
+            unread.append(path)
         data = _parse(raw)
         keys = _granting_keys(data) if data is not None else (UNREADABLE,)
         if not keys or _consented(folder, name, granting_digest(raw)):
@@ -326,7 +402,7 @@ def project_settings_hold(
         values = _values(data, keys) if data is not None else ()
         held.append(HeldFile(tier, folder, path, keys, hooks, values))
         carried.extend(r for r in _restrictions(data) if r not in carried)
-    return ProjectSettingsHold(tuple(held), tuple(carried))
+    return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread))
 
 
 def local_seed_is_crews(work_dir: str | Path) -> bool:

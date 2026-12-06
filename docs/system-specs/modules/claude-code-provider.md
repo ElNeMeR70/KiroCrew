@@ -1368,11 +1368,18 @@ sha256 of what the file grants or runs: every key but `$schema` and
 (`claude_project_settings_gate.granting_digest`, read by `claude_settings_consented`).
 A change to one of those keys asks again; reformatting, `$schema` or a new deny or ask
 rule does not. A file that does not parse is bound to its bytes. A regular file over the
-settings reader's 1 MiB ceiling is held, never parsed, and is approvable: its yes is
-bound to a sha256 of its bytes streamed in 64 KiB chunks (`oversized_digest`), up to
-`APPROVABLE_MAX_BYTES` (256 MiB); any edit to it asks again. Past that bound, or for a
-file that is not a regular file, the row names the reason (`TOO_LARGE`) and
-`kirocrew project-settings allow` exits 1 naming the file. An `on` saved
+settings reader's 1 MiB ceiling is held and approvable: it is read in 64 KiB chunks up to
+`APPROVABLE_MAX_BYTES` (32 MiB), parsed only for its `deny` / `ask` rules, which ride
+inline like any held file's, and its yes is bound to a sha256 of its bytes
+(`oversized_digest`); any edit to it asks again. A file, or a `.claude` folder above
+it, that resolves to a protected path (`links_to_sensitive`, on
+`security.is_sensitive_canonical_path`) is never read, hashed or shown: its row names
+only the reason (`SENSITIVE`). When a held file's `deny` / `ask` rules cannot be read
+safely (`SENSITIVE`, past the size bound, a readable non-regular file, JSON nested past
+the parser's depth), leaving its tier out could drop them, so the session does not start
+(`ProjectSettingsHold.restrictions_unread`, an `AcpToolGateUnroutable` naming the file);
+a file this user cannot open at all is held without that, as Claude Code cannot read it
+either. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
 before the digests were recorded covers none of these files; kiro-cli's folder trust
 never counts.
 
@@ -1418,9 +1425,11 @@ loads them only through the `project` source (an `--add-dir` directory's too), a
 their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.
 
 A new dashboard session shows one row per folder
-(`dashboard.claude_project_settings_notice`), listing the hook commands and the other
-keys' values, with the KAS row's Turn on link; the choice applies from the next
-session. The row carries `project_hooks_tier: "claude"`, and its card reads back
+(`dashboard.claude_project_settings_notice`), listing the keys' values and then the
+hook commands, with the KAS row's Turn on link; the choice applies from the next
+session. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+how many more there are and offers no Turn on: it names `kirocrew project-settings
+status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
 `GET /api/project-hooks/consent?tier=claude`, whose `enabled` is false while a file of
 that folder is held. The KAS hooks row reads the default `tier=kas`, which answers for
 the folder agent's own hooks alone, so a folder with KAS hooks on and a held Claude

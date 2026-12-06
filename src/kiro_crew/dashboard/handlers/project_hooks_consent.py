@@ -71,7 +71,7 @@ _TIERS = frozenset({"kas", "claude"})
 
 def _claude_settings_load(folder: str) -> bool:
     """Whether every Claude settings file of *folder* itself loads: none is held."""
-    from kiro_crew.acp.claude_project_settings_gate import folder_hold
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 
     key = project_hooks_consent.folder_key(folder)
     return not any(

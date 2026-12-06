@@ -1642,7 +1642,7 @@ class TurnDriver:
 
         Shown in the thread only, never in the reply the turn returns.
         """
-        from kiro_crew.acp.claude_project_settings_gate import (
+        from kiro_crew.agent_sdk.claude_project_settings_gate import (
             held_settings_notice,
             split_held_settings,
         )

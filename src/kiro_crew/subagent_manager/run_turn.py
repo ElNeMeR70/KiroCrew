@@ -630,7 +630,7 @@ async def _run_inner_impl(
     # On such a backend PreToolUse hooks gate each permission request below;
     # the KAS projection turns every call they cover into one.
     _spec = await turn_spec_hooks(client, agent)
-    from kiro_crew.acp.claude_project_settings_gate import log_held_settings
+    from kiro_crew.agent_sdk.claude_project_settings_gate import log_held_settings
 
     _spec_rest = log_held_settings(logger, info.id, _spec.lost)
     if _spec_rest:

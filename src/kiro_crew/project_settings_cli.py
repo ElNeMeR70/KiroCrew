@@ -50,7 +50,8 @@ def _audit(outcome: str, folder: str) -> None:
 
 
 def _status(folder: str) -> int:
-    from kiro_crew.acp.claude_project_settings_gate import folder_hold
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+    from kiro_crew.security import redact_credentials
 
     held = folder_hold(folder).files
     if not held:
@@ -58,8 +59,10 @@ def _status(folder: str) -> int:
         return 0
     for item in held:
         print(f"held: {item.path} sets {', '.join(item.keys)}")
+        for key, value in item.values:
+            print(f"   sets {key}: {redact_credentials(value)[0]}")
         for event, command in item.hooks:
-            print(f"   runs on {event}: {command}")
+            print(f"   runs on {event}: {redact_credentials(command)[0]}")
     print(f"To let them load: kirocrew project-settings allow {folder}")
     return 0
 
@@ -98,7 +101,7 @@ def _run(args: argparse.Namespace) -> int:
         return 1
     _audit("enabled" if action == "allow" else "disabled", key)
     if action == "allow":
-        from kiro_crew.acp.claude_project_settings_gate import folder_hold
+        from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 
         left = [
             f for f in folder_hold(key).files if project_hooks_consent.folder_key(f.folder) == key

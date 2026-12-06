@@ -361,6 +361,7 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
+    _PROJECT_HOOK_ROWS,
     PROJECT_HOOKS_NOTICE_OFF,
     _project_hook_rows,
     _turn_stop_hook,

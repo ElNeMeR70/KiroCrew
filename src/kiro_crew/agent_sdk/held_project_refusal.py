@@ -1,7 +1,7 @@
 """The refusals of a Claude chat an old adapter cannot start only because of a hold.
 
 One for held project MCP servers, one for the folder's own held ``.claude`` settings
-files (``acp.claude_project_settings_gate``).
+files (``agent_sdk.claude_project_settings_gate``).
 
 Raised by ``acp.client_claude_session`` below ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION``
 and read by ``dashboard.project_mcp_cards``, which raises the held servers' cards. It

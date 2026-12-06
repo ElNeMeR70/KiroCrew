@@ -2,7 +2,7 @@
 
 A Claude session leaves out ``<folder>/.claude/settings.json`` and a project-owned
 ``settings.local.json`` until the owner turns them on for that folder
-(:mod:`kiro_crew.acp.claude_project_settings_gate`). One row per folder says so,
+(:mod:`kiro_crew.agent_sdk.claude_project_settings_gate`). One row per folder says so,
 lists what the files would run or approve, and carries the same Turn on link as the
 KAS project-hooks row (``website/src/pages/chat/ProjectHooksNotice.tsx``), whose
 ``on`` records the files' digests.
@@ -33,6 +33,16 @@ def claude_project_settings_text(paths: list[str], keys: list[str], *, on: bool)
     )
 
 
+def too_many_rows_text(folder: str, count: int, limit: int) -> str:
+    """The row's English when its commands and values do not all fit: no Turn on here."""
+    return (
+        f" It sets {count} commands and values, {count - limit} more than this row can "
+        f"list, so it cannot be turned on here. Read them all with: kirocrew "
+        f"project-settings status {folder} -- then turn them on with: kirocrew "
+        f"project-settings allow {folder}"
+    )
+
+
 def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
     """For each folder a held file belongs to: its paths, keys and command rows."""
     by_folder: dict[str, dict[str, Any]] = {}
@@ -40,8 +50,9 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         entry = by_folder.setdefault(str(held.folder), {"paths": [], "keys": [], "rows": []})
         entry["paths"].append(str(held.path))
         entry["keys"].extend(k for k in held.keys if k not in entry["keys"])
-        entry["rows"].extend(held.hooks)
+        # Values first: a key's value can grant on its own, beside any hook.
         entry["rows"].extend(held.values)
+        entry["rows"].extend(held.hooks)
     return by_folder
 
 
@@ -85,8 +96,9 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     *again* shows a row this chat already showed once more, for a refused start whose
     text points at it.
     """
-    from kiro_crew.acp.claude_project_settings_gate import folder_hold
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
     from kiro_crew.dashboard.chat_runner import (
+        _PROJECT_HOOK_ROWS,
         PROJECT_HOOKS_NOTICE_OFF,
         _project_hook_rows,
         _redact_display_text,
@@ -114,6 +126,15 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
             claude_project_settings_text(entry["paths"], entry["keys"], on=False)
         )
         if not _session_notice_is_new(slot, text, key) and not again:
+            continue
+        if len(entry["rows"]) > _PROJECT_HOOK_ROWS:
+            # The owner could not read every row before a click, so the row offers
+            # no Turn on and names the command that lists them all.
+            more = too_many_rows_text(key, len(entry["rows"]), _PROJECT_HOOK_ROWS)
+            append_and_surface(
+                state, slot, "notice", _redact_display_text(text + more), "msg msg-info"
+            )
+            shown += 1
             continue
         append_and_surface(
             state,
