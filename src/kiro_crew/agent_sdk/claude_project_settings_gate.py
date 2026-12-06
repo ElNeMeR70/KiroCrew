@@ -42,8 +42,37 @@ TIER_FILES: tuple[tuple[str, str], ...] = (
     ("local", "settings.local.json"),
 )
 
-_INERT_KEYS = frozenset({"$schema", "permissions"})
-_INERT_PERMISSION_KEYS = frozenset({"deny", "ask"})
+#: Top-level settings keys that run nothing and grant nothing an untrusted folder can
+#: use. ``permissions`` is judged per key below. Any other key is held, so a key
+#: Claude Code adds later waits for the owner's yes instead of being trusted.
+_INERT_KEYS = frozenset(
+    {
+        "$schema",
+        "permissions",
+        "model",
+        "availableModels",
+        "outputStyle",
+        "language",
+        "includeCoAuthoredBy",
+        "attribution",
+        "includeGitInstructions",
+        "cleanupPeriodDays",
+        "respectGitignore",
+        "alwaysThinkingEnabled",
+        "effortLevel",
+        "spinnerTipsEnabled",
+        "disabledMcpjsonServers",
+    }
+)
+#: ``permissions`` keys that need no yes: ``deny`` and ``ask`` only restrict, and
+#: ``allow`` / ``additionalDirectories`` from a folder's settings files are not used
+#: by Claude Code in an SDK session until the folder is trusted, which Crew never
+#: does for it. ``defaultMode`` is held: it decides what runs without asking.
+#: shortcut: an older Claude Code may still apply untrusted ``allow``; hold it again
+#: if the adapter floor ever ships one that does.
+_INERT_PERMISSION_KEYS = frozenset(
+    {"deny", "ask", "allow", "additionalDirectories", "disableBypassPermissionsMode"}
+)
 _CARRIED_KINDS: tuple[str, ...] = ("deny", "ask")
 
 #: The key a held file names when its bytes could not be read or parsed.
@@ -128,13 +157,11 @@ def _readable(path: Path) -> bool:
 
 
 def _granting_keys(data: dict[str, Any]) -> tuple[str, ...]:
-    """The keys of *data* that do more than restrict, or ``()`` for an inert file."""
+    """The keys of *data* that run or grant something, or ``()`` for a file that needs no yes."""
     keys = [str(k) for k in data if k not in _INERT_KEYS]
     permissions = data.get("permissions")
     if isinstance(permissions, dict):
         keys.extend(f"permissions.{k}" for k in permissions if k not in _INERT_PERMISSION_KEYS)
-    elif "permissions" in data:
-        keys.append("permissions")
     return tuple(keys)
 
 

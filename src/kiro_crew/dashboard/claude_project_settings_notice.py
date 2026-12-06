@@ -17,9 +17,20 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def claude_project_settings_text(paths: list[str], keys: list[str], *, on: bool) -> str:
-    """The row's English: what is held, from where, and what turning it on does."""
+def claude_project_settings_text(
+    paths: list[str], keys: list[str], *, on: bool, unread: list[str] | None = None
+) -> str:
+    """The row's English: what is held, from where, and what turning it on does.
+
+    *unread* names held files whose deny and ask rules could not be read safely.
+    """
     files = ", ".join(paths)
+    tail = (
+        f" {', '.join(unread)} could not be read safely, so its deny and ask rules do "
+        "not apply in this session."
+        if unread and not on
+        else ""
+    )
     if on:
         return (
             f"ℹ This folder's Claude Code settings ({files}) are turned on. "
@@ -29,7 +40,7 @@ def claude_project_settings_text(paths: list[str], keys: list[str], *, on: bool)
         f"ℹ This folder's Claude Code settings are off in this session. {files} "
         f"sets {', '.join(keys)}, which can run commands on this computer or approve "
         "tools without asking you. Open Show commands to read them first. Turn on "
-        "loads them from your next session."
+        "loads them from your next session." + tail
     )
 
 
@@ -47,8 +58,12 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
     """For each folder a held file belongs to: its paths, keys and command rows."""
     by_folder: dict[str, dict[str, Any]] = {}
     for held in hold.files:
-        entry = by_folder.setdefault(str(held.folder), {"paths": [], "keys": [], "rows": []})
+        entry = by_folder.setdefault(
+            str(held.folder), {"paths": [], "keys": [], "rows": [], "unread": []}
+        )
         entry["paths"].append(str(held.path))
+        if held.path in getattr(hold, "restrictions_unread", ()):
+            entry["unread"].append(str(held.path))
         entry["keys"].extend(k for k in held.keys if k not in entry["keys"])
         # Values first: a key's value can grant on its own, beside any hook.
         entry["rows"].extend(held.values)
@@ -123,7 +138,9 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         if not key:
             continue
         text = _redact_display_text(
-            claude_project_settings_text(entry["paths"], entry["keys"], on=False)
+            claude_project_settings_text(
+                entry["paths"], entry["keys"], on=False, unread=entry["unread"]
+            )
         )
         if not _session_notice_is_new(slot, text, key) and not again:
             continue

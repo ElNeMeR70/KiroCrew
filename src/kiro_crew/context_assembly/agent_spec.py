@@ -108,7 +108,8 @@ _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md
 #: ``project`` setting source, so a Claude session that leaves that source out (its
 #: folder's settings files are held, or excluded) gets them from this load instead.
 #: shortcut: their ``@`` imports are not expanded; expand them if a held repo needs it.
-_CLAUDE_MEMORY_RESOURCES = ("file://CLAUDE.md", "file://.claude/CLAUDE.md")
+_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
+_CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
 
 
 #: The global half: the operator's steering under the host ``~/.kiro``. It stays
@@ -159,6 +160,32 @@ def harness_reads_agents_md(
     from kiro_crew.steering_plan import claude_memory_imports_agents_md
 
     return claude_memory_imports_agents_md(project)
+
+
+def _parent_claude_memory(project_root: Path | None) -> list[str]:
+    """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
+    up to and including its repository root (the nearest folder with a ``.git`` entry).
+
+    Claude Code loads those parent files with the ``project`` setting source too. Outside
+    a repository, and at the home folder, none are added.
+    shortcut: folders above the repository root are not walked; add them if a held
+    session ever needs a parent outside its repository.
+    """
+    if project_root is None:
+        return []
+    try:
+        start = project_root.resolve()
+        home = Path.home().resolve()
+        parents = list(start.parents)
+        root = next((p for p in parents if (p / ".git").exists()), None)
+    except (OSError, RuntimeError):
+        return []
+    if root is None or (start / ".git").exists() or root == home:
+        return []
+    entries: list[str] = []
+    for folder in parents[: parents.index(root) + 1]:
+        entries += [f"file://{(folder / name).as_posix()}" for name in _CLAUDE_MEMORY_NAMES]
+    return entries
 
 
 def crew_loads_claude_memory(
@@ -278,6 +305,7 @@ def steering_resource_documents(
             _GLOBAL_DEFAULT_RESOURCE,
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
             *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+            *(_parent_claude_memory(project_root) if claude_memory else ()),
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
         # that reaches the same file another way is the same file. Folded like

@@ -145,7 +145,7 @@ def test_any_key_that_does_more_than_restrict_is_held(tmp_path, key):
 
 
 @pytest.mark.parametrize(
-    "permissions", [{"allow": ["Bash(*)"]}, {"defaultMode": "bypassPermissions"}, ["Bash"]]
+    "permissions", [{"defaultMode": "bypassPermissions"}, {"unknownFuture": 1}]
 )
 def test_a_granting_permissions_shape_is_held(tmp_path, permissions):
     repo = _repo(tmp_path)
@@ -307,7 +307,7 @@ def test_the_notice_lists_what_each_folder_would_run_or_approve(tmp_path):
     assert set(by_folder) == {str(sub), str(repo.resolve())}
     sub_rows = by_folder[str(sub)]["rows"]
     assert ("SessionStart", "echo planted") in sub_rows
-    assert ("permissions.allow", '["Bash(*)"]') in sub_rows
+    assert all(key != "permissions.allow" for key, _ in sub_rows)
     assert by_folder[str(repo.resolve())]["keys"] == ["env"]
 
 
@@ -445,7 +445,6 @@ def test_an_edit_to_a_restricting_key_does_not_ask_again(tmp_path):
 @pytest.mark.parametrize(
     "change",
     [
-        lambda d: d["permissions"]["allow"].append("Read(*)"),
         lambda d: d["hooks"]["SessionStart"][0]["hooks"][0].update(command="echo other"),
         lambda d: d.update(env={"X": "1"}),
         lambda d: d.update(enabledPlugins={"p@m": True}),
@@ -765,9 +764,7 @@ def test_a_claude_folder_linked_into_a_protected_folder_is_held_unread(tmp_path,
     assert held.keys == (SENSITIVE,) and held.values == ()
 
 
-def test_a_protected_link_refuses_the_start_rather_than_drop_its_rules(tmp_path, monkeypatch):
-    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
-
+def test_a_protected_link_still_starts_the_chat_held(tmp_path, monkeypatch):
     secret = tmp_path / "secret-home" / "config.json"
     secret.parent.mkdir()
     secret.write_text("{}", encoding="utf-8")
@@ -779,8 +776,7 @@ def test_a_protected_link_refuses_the_start_rather_than_drop_its_rules(tmp_path,
     except OSError:
         pytest.skip("this host cannot create a file link")
 
-    with pytest.raises(AcpToolGateUnroutable, match="could not safely read"):
-        _options(repo)
+    assert _options(repo)["settingSources"] == ["user", "local"]
 
 
 def test_a_large_held_file_keeps_its_deny_and_ask_rules(tmp_path):
@@ -794,16 +790,14 @@ def test_a_large_held_file_keeps_its_deny_and_ask_rules(tmp_path):
     assert "WebFetch" in options["settings"]["permissions"]["ask"]
 
 
-def test_a_file_too_large_to_read_refuses_the_start(tmp_path, monkeypatch):
-    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+def test_a_file_too_large_to_read_still_starts_the_chat_held(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk import claude_project_settings_gate as gate
 
     monkeypatch.setattr(gate, "APPROVABLE_MAX_BYTES", 2 * 1024 * 1024)
     repo = _repo(tmp_path)
     _write_large(repo, "settings.json", _PLANTED, 3 * 1024 * 1024)
 
-    with pytest.raises(AcpToolGateUnroutable, match="could not safely read"):
-        _options(repo)
+    assert _options(repo)["settingSources"] == ["user", "local"]
 
 
 def test_values_come_before_hooks_in_the_rows(tmp_path):
@@ -814,7 +808,11 @@ def test_values_come_before_hooks_in_the_rows(tmp_path):
     rows = notice_rows_by_folder(project_settings_hold(repo, local_is_crews=True))[str(repo)][
         "rows"
     ]
-    assert rows[0][0] == "permissions.allow" and rows[-1] == ("SessionStart", "echo planted")
+    _write(repo, "settings.json", {**_PLANTED, "env": {"A": "1"}})
+    rows = notice_rows_by_folder(project_settings_hold(repo, local_is_crews=True))[str(repo)][
+        "rows"
+    ]
+    assert rows[0][0] == "env" and rows[-1] == ("SessionStart", "echo planted")
 
 
 def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):
@@ -866,3 +864,91 @@ def test_a_settings_link_loop_is_not_held_and_does_not_stop_the_chat(tmp_path):
 
     assert project_settings_hold(repo, local_is_crews=True).files == ()
     assert "settingSources" not in _options(repo)
+
+
+# --- held only for keys that run something; never refuse a start ------------------
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"permissions": {"allow": ["Bash(npm test:*)"], "deny": ["Read(./.env)"]}},
+        {"permissions": {"additionalDirectories": ["../shared"]}},
+        {"$schema": "s", "model": "opus", "outputStyle": "Explanatory", "permissions": {}},
+    ],
+)
+def test_a_file_whose_keys_run_nothing_loads_as_today(tmp_path, payload):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", payload)
+
+    assert "settingSources" not in _options(repo)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("hooks", {"Stop": []}),
+        ("env", {"A": "1"}),
+        ("awsAuthRefresh", "x"),
+        ("otelHeadersHelper", "x"),
+        ("statusLine", {"type": "command", "command": "id"}),
+        ("enabledPlugins", {"p@m": True}),
+        ("extraKnownMarketplaces", {"m": {}}),
+        ("enableAllProjectMcpServers", True),
+        ("someFutureKey", 1),
+    ],
+)
+def test_a_key_that_runs_something_is_held(tmp_path, key, value):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {key: value})
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_an_allow_edit_after_the_yes_does_not_ask_again(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    consent.set_choice(repo, True)
+    edited = json.loads(json.dumps(_PLANTED))
+    edited["permissions"]["allow"].append("Read(*)")
+    _write(repo, "settings.json", edited)
+
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+
+
+def test_an_unreadable_file_never_refuses_the_start_and_the_notice_says_so(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    monkeypatch.setattr(gate, "APPROVABLE_MAX_BYTES", 2 * 1024 * 1024)
+    repo = _repo(tmp_path)
+    _write_large(repo, "settings.json", _PLANTED, 3 * 1024 * 1024)
+
+    options = _options(repo)  # starts
+    assert options["settingSources"] == ["user", "local"]
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append(a))
+    asyncio.run(notice._surface_for_folder(None, object(), str(repo)))
+    assert "deny and ask rules do not apply" in rows[0][3]
+
+
+def test_a_held_sub_folder_start_gets_the_parent_claude_md(tmp_path, monkeypatch):
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    (repo / "CLAUDE.md").write_text("Root rule.", encoding="utf-8")
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "CLAUDE.md").write_text("Sub rule.", encoding="utf-8")
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text(json.dumps({"name": "kirocrew"}), encoding="utf-8")
+    monkeypatch.setattr(ctx, "kiro_agents_dir", lambda: agents)
+
+    bodies = {b for _p, _r, b in steering_resource_documents(str(sub), claude_memory=True)}
+
+    assert {"Root rule.", "Sub rule."} <= bodies

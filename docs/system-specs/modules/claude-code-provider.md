@@ -1359,12 +1359,18 @@ is **not implemented here** — see the known gap below.
 
 Claude Code loads `<work dir>/.claude/settings.json` (source `project`) and
 `settings.local.json` (source `local`) unprompted, and a cloned repository controls
-both: `hooks` there run as commands at `SessionStart` with no prompt, and
-`permissions.allow` approves calls inside Claude's engine, which never asks Crew's
-gate. So such a file loads only after the owner's `on` for that folder, the same
-switch a KAS folder agent's own hooks use (`project_hooks_consent`), bound to the
-sha256 of what the file grants or runs: every key but `$schema` and
-`permissions.deny` / `ask`, with its value, as canonical JSON
+both: `hooks` there run as commands at `SessionStart` with no prompt, and `env` and
+helper commands (`apiKeyHelper`, `awsAuthRefresh`, `statusLine`, ...) apply too.
+Claude Code itself does not use a folder's `permissions.allow` or
+`additionalDirectories` in an SDK session until the folder is trusted
+([permissions](https://code.claude.com/docs/en/permissions.md), "What runs before you
+trust a folder"), and Crew never trusts it. So a file that sets a key that runs
+something loads only after the owner's `on` for that folder, the same switch a KAS
+folder agent's own hooks use (`project_hooks_consent`). Inert keys
+(`claude_project_settings_gate._INERT_KEYS`: `$schema`, `model`, `outputStyle` and the
+like, and `permissions` apart from `defaultMode`) need no yes, so a file with only
+those loads as before; any other key, an unknown one included, is held. The yes is
+bound to the sha256 of the held keys with their values, as canonical JSON
 (`claude_project_settings_gate.granting_digest`, read by `claude_settings_consented`).
 A change to one of those keys asks again; reformatting, `$schema` or a new deny or ask
 rule does not. A file that does not parse is bound to its bytes. A regular file over the
@@ -1376,18 +1382,17 @@ it, that resolves to a protected path (`links_to_sensitive`, on
 `security.is_sensitive_canonical_path`) is never read, hashed or shown: its row names
 only the reason (`SENSITIVE`). When a held file's `deny` / `ask` rules cannot be read
 safely (`SENSITIVE`, past the size bound, a regular file that cannot be read, JSON nested past
-the parser's depth), leaving its tier out could drop them, so the session does not start
-(`ProjectSettingsHold.restrictions_unread`, an `AcpToolGateUnroutable` naming the file);
-a file this user cannot open at all, a directory or another non-regular file is held
+the parser's depth), the tier stays out and the session still starts: nothing in the file
+grants, and the notice row adds that its deny and ask rules do not apply in this session
+(`ProjectSettingsHold.restrictions_unread`); a file this user cannot open at all, a directory or another non-regular file is held
 without that, and a link loop is not held at all, as Claude Code cannot read any of them
 either. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
 before the digests were recorded covers none of these files; kiro-cli's folder trust
 never counts.
 
 `claude_project_settings_gate.project_settings_hold` decides it off the loop, in
-`_prepare_claude_held_asks`, after the seed: a file is held when it sets any key but
-`$schema` and `permissions.deny` / `ask` (so a key Claude Code adds later is held, not
-trusted) and the folder's `on` does not cover its bytes, or when it exists but cannot
+`_prepare_claude_held_asks`, after the seed: a file is held when it sets a key outside the inert set (so a key
+Claude Code adds later is held, not trusted) and the folder's `on` does not cover its bytes, or when it exists but cannot
 be read. Crew's own seed (authored or a validated sibling's) is never held, and a
 session already on the exclusion path has nothing left to hold. Files are read as
 Claude Code reads them, through a linked file or `.claude` directory. When the work
@@ -1420,7 +1425,9 @@ project's `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules/*.md`, and its
 grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` instead
 (`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
 through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
-left the source out. Their `@` imports are not expanded, and `.claude/rules` is not
+left the source out, plus the same two files in each folder above the work dir up to its
+repository root (`_parent_claude_memory`; none outside a repository, none above the root).
+Their `@` imports are not expanded, and `.claude/rules` is not
 carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code
 loads them only through the `project` source (an `--add-dir` directory's too), and
 their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.

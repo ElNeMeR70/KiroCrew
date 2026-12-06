@@ -802,15 +802,12 @@ async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None
     client._claude_project_settings_hold = hold
     client._claude_project_settings_seed = None
     if hold.restrictions_unread:
-        # Leaving such a file's tier out could drop a deny or ask rule it holds.
-        names = ", ".join(str(p) for p in hold.restrictions_unread)
-        raise AcpToolGateUnroutable(
-            f"This chat didn't start: Kiro Crew could not safely read {names}, so it "
-            "cannot keep that file's deny and ask rules while its settings wait for "
-            "your yes. Make it a plain readable settings file (not a link to a "
-            "protected file, and under 32 MiB), then start a new chat.",
-            transient=False,
-            user_worded=True,
+        # Their tier stays out, so nothing in them grants; their own deny and ask
+        # rules cannot be carried. The chat starts and its notice says so.
+        logger.warning(
+            "%d held Claude settings file(s) could not be read safely; their deny and "
+            "ask rules do not apply in this session",
+            len(hold.restrictions_unread),
         )
     if local_is_crews and "local" in hold.tiers:
         # The ``local`` tier is left out for the repository root's file, which also
