@@ -82,12 +82,20 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
             entry["prints"][held.path.name] = held.digest
         if held.path in getattr(hold, "restrictions_unread", ()):
             entry["unread"].append(str(held.path))
-        # A dict, not a list scan: a file can set a very large number of keys.
-        entry["keys"] = list(dict.fromkeys([*entry["keys"], *held.keys]))
+        # A dict, not a list scan: a file can set a very large number of keys. Each
+        # name is cut like a command (`_cut_hook_command`), since the repository
+        # chose its length; the digest still covers the whole file.
+        entry["keys"] = list(dict.fromkeys([*entry["keys"], *map(_cut, held.keys)]))
         # Values first: a key's value can grant on its own, beside any hook.
-        entry["rows"].extend(held.values)
-        entry["rows"].extend(held.hooks)
+        entry["rows"].extend((_cut(name), text) for name, text in held.values)
+        entry["rows"].extend((_cut(event), command) for event, command in held.hooks)
     return by_folder
+
+
+def _cut(name: str) -> str:
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _cut_hook_command
+
+    return _cut_hook_command(name)
 
 
 async def surface_claude_project_settings(state: Any, slot: Any, client: Any) -> None:

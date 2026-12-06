@@ -657,6 +657,21 @@ def test_a_root_hold_keeps_the_work_dir_s_own_local_rules(tmp_path):
     assert ("deny", "Read(./sub-secret)") in hold.restrictions
 
 
+def test_the_row_cuts_a_long_key_or_event_name(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    long = "k" * 50_000
+    _write(
+        repo,
+        "settings.json",
+        {long: 1, "hooks": {long: [{"hooks": [{"command": "echo hi"}]}]}},
+    )
+
+    [(args, kwargs)] = _surfaced(repo, monkeypatch)
+
+    assert len(args[3]) < 5_000 and "(cut, 50000 chars)" in args[3]
+    assert len(json.dumps(kwargs["meta"])) < 10_000
+
+
 def test_the_row_names_a_bounded_number_of_keys(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     _write(repo, "settings.json", {f"k{i}": i for i in range(100)})

@@ -1477,7 +1477,7 @@ user's own `settings.local.json` gets no row and no run notice: its `settingSour
 `claude_project_settings_gate.session_excludes_project_settings`). Held rules and
 switches are deduplicated with ordered dicts, so a long rule list stays linear; the row
 is built off the loop and its sentence names at most `_KEYS_NAMED` keys, counting the
-rest. When a held file leaves its tier out, the deny / ask rules and switches of the
+rest; each key and event name is cut like a command (`_cut_hook_command`). When a held file leaves its tier out, the deny / ask rules and switches of the
 other files in that tier it took out (a work dir's own `settings.local.json` under a
 held root one) ride inline too; their approved grants wait for the other file's yes.
 `kirocrew project-settings` prints a path, key, value or command that holds a control
