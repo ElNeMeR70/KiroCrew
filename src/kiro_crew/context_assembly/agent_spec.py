@@ -108,8 +108,11 @@ _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md
 #: ``project`` setting source, so a Claude session that leaves that source out (its
 #: folder's settings files are held, or excluded) gets them from this load instead.
 #: shortcut: their ``@`` imports are not expanded; expand them if a held repo needs it.
-_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
 _CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
+#: The owner's own ``CLAUDE.local.md``, which Claude Code loads with the ``local``
+#: setting source instead: carried only while that source is left out.
+_CLAUDE_LOCAL_MEMORY_RESOURCE = "file://CLAUDE.local.md"
 
 
 #: The global half: the operator's steering under the host ``~/.kiro``. It stays
@@ -207,6 +210,27 @@ def crew_loads_claude_memory(
     return bool(project) and not loads_project_memory and ctx.is_claude_code(provider_type)
 
 
+def crew_loads_claude_local_memory(provider_type: str | None, project: str | None) -> bool:
+    """Whether the steering load carries the project's ``CLAUDE.local.md``.
+
+    True on a Claude Code session whose folder's ``settings.local.json`` is held, so
+    the ``local`` setting source is left out and Claude Code does not read it.
+    shortcut: read from the folder (``folder_hold``), not the session's own envelope;
+    a session that excludes every tier for the owner's own local file does not get it.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not project or not ctx.is_claude_code(provider_type):
+        return False
+    try:
+        from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+        return "local" in folder_hold(project).tiers
+    except Exception:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("could not check the folder's local Claude settings", exc_info=True)
+        return False
+
+
 def _load_steering_resources(
     project: str | None = None,
     excluded: Collection[str] = frozenset(),
@@ -214,6 +238,7 @@ def _load_steering_resources(
     harness_reads_agents_md: bool = False,
     claude_memory: bool = False,
     claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -231,6 +256,7 @@ def _load_steering_resources(
             harness_reads_agents_md=harness_reads_agents_md,
             claude_memory=claude_memory,
             claude_memory_only=claude_memory_only,
+            claude_local_memory=claude_local_memory,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -247,6 +273,7 @@ def steering_resource_documents(
     harness_reads_agents_md: bool = False,
     claude_memory: bool = False,
     claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -267,6 +294,7 @@ def steering_resource_documents(
     (:data:`_CLAUDE_MEMORY_RESOURCES`), for a Claude session that does not load them
     itself, through the same admission gate. *claude_memory_only* loads those files
     alone, for a member or named-agent session whose own steering arrives elsewhere.
+    *claude_local_memory* adds ``CLAUDE.local.md`` (:func:`crew_loads_claude_local_memory`).
 
     Loads steering files from the agent config's resources array.
 
@@ -288,12 +316,18 @@ def steering_resource_documents(
 
     try:
         project_root = Path(project).expanduser() if project else None
+        local_memory = (
+            (_CLAUDE_LOCAL_MEMORY_RESOURCE,)
+            if claude_local_memory and project_root is not None
+            else ()
+        )
         if claude_memory_only:
             # A member or named-agent session: its own steering arrives elsewhere,
             # and only the project's Claude memory files need this load.
             resources = [
-                *(_CLAUDE_MEMORY_RESOURCES if project_root is not None else ()),
-                *_parent_claude_memory(project_root),
+                *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+                *(_parent_claude_memory(project_root) if claude_memory else ()),
+                *local_memory,
             ]
             return _admitted_documents(resources, project_root, set())
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
@@ -324,6 +358,7 @@ def steering_resource_documents(
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
             *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
             *(_parent_claude_memory(project_root) if claude_memory else ()),
+            *local_memory,
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
         # that reaches the same file another way is the same file. Folded like

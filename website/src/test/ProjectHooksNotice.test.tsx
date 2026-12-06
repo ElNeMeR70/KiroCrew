@@ -117,7 +117,7 @@ describe('ProjectHooksNotice', () => {
     // The yes names the digests the row showed, so a changed file is refused.
     await waitFor(() =>
       expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'claude', {
-        'settings.json': 'a'.repeat(64),
+        prints: { 'settings.json': 'a'.repeat(64) },
       }),
     )
   })

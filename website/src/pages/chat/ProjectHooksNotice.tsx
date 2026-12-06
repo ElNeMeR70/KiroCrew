@@ -91,7 +91,7 @@ export default memo(function ProjectHooksNotice({
     setError(null)
     try {
       await (tier === 'claude' && enable
-        ? api.setProjectHooksConsent(folder, enable, tier, projectHooksClaudePrints(meta))
+        ? api.setProjectHooksConsent(folder, enable, tier, { prints: projectHooksClaudePrints(meta) })
         : api.setProjectHooksConsent(folder, enable, tier))
       setIsOn(enable)
       setState('saved')

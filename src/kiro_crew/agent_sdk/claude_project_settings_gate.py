@@ -542,8 +542,7 @@ def project_settings_hold(
             if exc.errno == errno.ELOOP or _link_loop(path):
                 continue  # a link loop, as below (Windows reports it otherwise)
             # A link through a folder this user cannot enter: Claude Code (the same
-            # user) cannot read it either, so it is held and nothing is lost.
-            held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
+            # user) cannot read it either, so it neither grants nor restricts.
             continue
         if _link_loop(path):
             # Nothing can read a link loop, so it neither grants nor restricts.
@@ -562,12 +561,16 @@ def project_settings_hold(
         if raw is None:
             large = _read_large(path)
             if large is None:
+                if not (path.is_file() and _readable(path)):
+                    # A directory, another non-regular file, or one this user cannot
+                    # open: Claude Code (the same user) reads none of them, so it
+                    # neither grants nor restricts, like a link loop.
+                    continue
+                # A regular file Claude Code could read: its restrictions are
+                # unknown here.
                 key = TOO_LARGE if _too_large(path) else UNREADABLE
                 held.append(HeldFile(tier, folder, path, (key,)))
-                if path.is_file() and _readable(path):
-                    # A regular file Claude Code could read: its restrictions are
-                    # unknown here. A directory or other non-regular file has none.
-                    unread.append(path)
+                unread.append(path)
                 continue
             if _consented(folder, name, oversized_digest(path) or ""):
                 loaded.append((tier, _parse(large)))

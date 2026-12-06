@@ -2,9 +2,10 @@
 
 ``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "tier"?: str}``
 records, for the card's own tier, whether a KAS session in *folder* runs a folder
-agent's own ``hooks`` (``kas``, the default) or a Claude session loads the folder's
-own ``.claude`` settings files (``claude``) (``kiro_crew.project_hooks_consent``).
-A yes on one tier never covers the other's files. A Claude turn-on also sends
+agent's own ``hooks`` (``kas``) or a Claude session loads the folder's own
+``.claude`` settings files (``claude``) (``kiro_crew.project_hooks_consent``); with
+no ``tier`` it records every tier, as ``kirocrew project-settings`` does, and every
+dashboard card sends its own. A yes on one tier never covers the other's files. A Claude turn-on also sends
 ``"prints"``, the digests its row showed, and is refused (409) once the files differ. ``GET /api/project-hooks/consent?folder=``
 reads one folder's current state back, read-only. Both are OWNER-gated, the same
 gate the other consent records use: a Slack-allow-listed non-owner authenticates
@@ -167,15 +168,14 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
     folder = body.get("folder") if isinstance(body, dict) else None
     enabled = body.get("enabled") if isinstance(body, dict) else None
-    tier = body.get("tier", "kas") if isinstance(body, dict) else None
+    tier = body.get("tier") if isinstance(body, dict) else None
     shown = body.get("prints") if isinstance(body, dict) else None
     # A Claude Turn on names the digests its row showed; it covers only those bytes.
     needs_prints = tier == "claude" and enabled is True
     if (
         not isinstance(enabled, bool)
         or not _folder_param_ok(folder)
-        or not isinstance(tier, str)
-        or tier not in _TIERS
+        or (tier is not None and not (isinstance(tier, str) and tier in _TIERS))
         or (needs_prints and not _prints_ok(shown))
     ):
         return web.json_response(
@@ -210,6 +210,9 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
             {"error": "could not record the choice", "code": _CODE_WRITE_FAILED}, status=500
         )
     await asyncio.to_thread(
-        _audit, caller=caller, outcome="enabled" if enabled else "disabled", detail=f"{tier} {key}"
+        _audit,
+        caller=caller,
+        outcome="enabled" if enabled else "disabled",
+        detail=f"{tier or 'all'} {key}",
     )
     return web.json_response({"ok": True, "enabled": enabled})

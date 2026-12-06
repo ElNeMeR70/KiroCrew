@@ -661,7 +661,7 @@ def test_a_root_hold_keeps_the_work_dir_s_own_local_rules(tmp_path):
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs a folder the test user cannot enter (POSIX, not root)",
 )
-def test_a_link_through_a_folder_nobody_can_enter_is_held_and_the_chat_starts(tmp_path):
+def test_a_link_through_a_folder_nobody_can_enter_is_not_held(tmp_path):
     repo = _repo(tmp_path)
     (repo / ".claude").mkdir()
     locked = tmp_path / "locked"
@@ -675,8 +675,8 @@ def test_a_link_through_a_folder_nobody_can_enter_is_held_and_the_chat_starts(tm
     finally:
         locked.chmod(0o700)
 
-    assert hold.tiers == ("project",)
-    assert options["settingSources"] == ["user", "local"]
+    assert hold.tiers == ()
+    assert "settingSources" not in options  # Claude Code cannot read it either
 
 
 @pytest.mark.skipif(
@@ -696,7 +696,7 @@ def test_the_cli_allow_still_saves_beside_a_file_it_cannot_reach(tmp_path, owner
     finally:
         locked.chmod(0o700)
 
-    assert code == 1  # it names the file no yes can cover
+    assert code == 0  # nothing is held there
     assert consent.crew_choice(repo) == consent.ON  # and the choice is saved
 
 
@@ -773,10 +773,13 @@ def test_a_held_member_or_named_agent_session_gets_the_claude_md_too(tmp_path, w
     from kiro_crew.context_assembly.inclusion import steering_resources_part
 
     repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
     (repo / "CLAUDE.md").write_text("Use tabs.", encoding="utf-8")
     (repo / "CLAUDE.local.md").write_text("My notes.", encoding="utf-8")
     (repo / ".kiro" / "steering").mkdir(parents=True)
     (repo / ".kiro" / "steering" / "s.md").write_text("Steer.", encoding="utf-8")
+    # The owner's own local file runs a hook, so the local source is left out too.
+    _write(repo, "settings.local.json", _PLANTED)
 
     def part(loads_project_memory: bool) -> str:
         return steering_resources_part(
@@ -791,7 +794,29 @@ def test_a_held_member_or_named_agent_session_gets_the_claude_md_too(tmp_path, w
     held = part(False)
     assert "Use tabs." in held and "My notes." in held
     assert "Steer." not in held  # its own steering still arrives its own way
-    assert part(True) == ""  # Claude Code loads them itself then
+    # The project source loads: only the local memory file, its source still out.
+    assert part(True) == "My notes."
+
+
+def test_claude_local_md_rides_only_while_the_local_source_is_out(tmp_path):
+    # Claude Code loads CLAUDE.local.md with the local source: a project-only hold
+    # must not carry a second copy of it.
+    from kiro_crew.context_assembly.inclusion import steering_resources_part
+
+    repo = _repo(tmp_path)
+    (repo / "CLAUDE.md").write_text("Use tabs.", encoding="utf-8")
+    (repo / "CLAUDE.local.md").write_text("My notes.", encoding="utf-8")
+    _write(repo, "settings.json", _PLANTED)  # holds the project source only
+
+    held = steering_resources_part(
+        agent=None,
+        provider_type="claude_code",
+        essentials="[member]",
+        context_groups=None,
+        project=str(repo),
+        loads_project_memory=False,
+    )
+    assert "Use tabs." in held and "My notes." not in held
 
 
 # --- review 2: large files are approvable; each card reads its own tier ------------
@@ -844,16 +869,16 @@ def test_a_file_past_the_approvable_bound_says_so_and_the_cli_refuses(
     assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
 
 
-def test_a_non_regular_settings_file_is_never_approvable(tmp_path):
+def test_a_non_regular_settings_file_is_not_held(tmp_path):
+    # Claude Code reads nothing from it either, so it neither grants nor restricts.
     repo = _repo(tmp_path)
     (repo / ".claude").mkdir()
     try:
         os.mkfifo(repo / ".claude" / "settings.json")
     except (AttributeError, OSError):
         pytest.skip("this host cannot create a FIFO")
-    consent.set_choice(repo, True)
 
-    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ()
 
 
 def test_each_consent_card_reads_its_own_tier(tmp_path, monkeypatch):
@@ -1192,8 +1217,8 @@ def test_a_settings_directory_does_not_stop_the_chat(tmp_path):
     (repo / ".claude" / "settings.json").mkdir(parents=True)
 
     hold = project_settings_hold(repo, local_is_crews=True)
-    assert hold.restrictions_unread == ()
-    _options(repo)  # starts; no refusal
+    assert hold.files == () and hold.restrictions_unread == ()
+    assert "settingSources" not in _options(repo)  # nothing held, as for a link loop
 
 
 def test_a_settings_link_loop_is_not_held_and_does_not_stop_the_chat(tmp_path):

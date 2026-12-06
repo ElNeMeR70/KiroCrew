@@ -861,6 +861,35 @@ async def test_a_claude_yes_covers_only_the_settings_its_row_showed(layout):
     )
 
 
+@pytest.mark.asyncio
+async def test_a_claude_yes_with_no_prints_never_covers_a_held_file(layout):
+    # A row drawn without digests: refused while the folder holds a file.
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+
+    async def put() -> int:
+        body = {"folder": str(checkout), "enabled": True, "tier": "claude", "prints": {}}
+        return (await api_project_hooks_consent_put(_request(body=body))).status
+
+    assert await put() == 200  # nothing held: nothing to cover
+    _claude_settings(checkout)
+    assert await put() == 409
+
+
+@pytest.mark.asyncio
+async def test_a_put_with_no_tier_covers_every_tier(layout):
+    # The CLI's meaning; every dashboard card names its own tier.
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+    digest = _claude_settings(checkout)
+    body = {"folder": str(checkout), "enabled": True}
+    assert (await api_project_hooks_consent_put(_request(body=body))).status == 200
+    assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)
+
+
 def test_the_cli_allow_covers_both_tiers(layout):
     _home, _user, checkout = layout
     digest = _claude_settings(checkout)

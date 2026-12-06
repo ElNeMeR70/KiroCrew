@@ -701,12 +701,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     setProjectHooksConsent: (
       folder: string,
       enabled: boolean,
-      tier: 'kas' | 'claude' = 'kas',
-      /** A Claude Turn on: the settings digests its row showed. The gateway
-       *  refuses the yes (409) once the files differ. */
-      prints?: Record<string, string>,
+      tier: 'kas' | 'claude',
+      /** `prints`: a Claude Turn on's settings digests, as its row showed them; the
+       *  gateway refuses the yes (409) once the files differ. `backend`: the card's
+       *  harness, when it names one. */
+      opts: { prints?: Record<string, string>; backend?: string } = {},
     ) =>
-      put('/api/project-hooks/consent', { folder, enabled, tier, ...(prints ? { prints } : {}) }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+      put('/api/project-hooks/consent', {
+        folder,
+        enabled,
+        tier,
+        ...(opts.prints ? { prints: opts.prints } : {}),
+        ...(opts.backend ? { backend: opts.backend } : {}),
+      }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
     getProjectHooksConsent: (folder: string, tier: 'kas' | 'claude' = 'kas') =>

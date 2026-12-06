@@ -1390,10 +1390,10 @@ only the reason (`SENSITIVE`). When a held file's `deny` / `ask` rules cannot be
 safely (`SENSITIVE`, past the size bound, a regular file that cannot be read, JSON nested past
 the parser's depth), the tier stays out and the session still starts: nothing in the file
 grants, and the notice row adds that its deny and ask rules do not apply in this session
-(`ProjectSettingsHold.restrictions_unread`); a file this user cannot open at all, a directory or another non-regular file is held
-without that, and a link loop is not held at all, as Claude Code cannot read any of them
-either. A path whose existence probe fails (a link through a folder this user cannot
-enter) is held as unreadable, and the session still starts. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
+(`ProjectSettingsHold.restrictions_unread`). A file this user cannot open at all, a
+directory or another non-regular file, a path whose existence probe fails (a link
+through a folder this user cannot enter) and a link loop are not held at all: Claude
+Code, as the same user, reads none of them, so they neither grant nor restrict. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
 before the digests were recorded covers none of these files; kiro-cli's folder trust
 never counts.
 
@@ -1431,11 +1431,12 @@ message starts the session as before.
 Leaving the `project` source out also drops what Claude Code loads through it: the
 project's `CLAUDE.md`, `.claude/CLAUDE.md` and `.claude/rules/*.md`, and its
 `.claude/skills`, `.claude/commands` and `.claude/agents`. The memory files carry no
-grant, so Crew's steering load carries `CLAUDE.md`, `.claude/CLAUDE.md` and
-`CLAUDE.local.md` instead
+grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` instead
 (`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
 through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
-left the source out; a member or named-agent session, whose own steering arrives
+left the `project` source out. `CLAUDE.local.md` loads with the `local` source, so it
+is carried only while that source is left out, read from the folder's hold
+(`crew_loads_claude_local_memory`; not on the exclusion path). A member or named-agent session, whose own steering arrives
 another way, gets those files alone (`steering_resource_documents(claude_memory_only=True)`).
 The same files in each folder above the work dir up to its
 repository root ride too (`_parent_claude_memory`; none outside a repository, none above the root,
@@ -1455,7 +1456,8 @@ status <folder>`, which lists every value and command, and `allow <folder>`. The
 that folder is held. The KAS hooks row reads the default `tier=kas`, which answers for
 the folder agent's own hooks alone, so a folder with KAS hooks on and a held Claude
 file shows each card its own state. Each card's Turn on sends its tier with the PUT
-(`{"tier": "claude"}`; `kas` when absent), and `set_choice` records only that tier's
+(`{"tier": "claude"}` or `"kas"`; a PUT with no tier records every tier, as the CLI
+does, and an unknown one is 400), and `set_choice` records only that tier's
 fingerprints: a Claude yes leaves the KAS choice as it found it (a placeholder
 fingerprint: `_KAS_UNSET` reads as no Crew choice, so kiro-cli's trust still decides;
 `_KAS_OFF` keeps an earlier off), a KAS yes covers no Claude file, and an off turns
@@ -1464,8 +1466,9 @@ both off. `kirocrew project-settings allow` covers both; `status` and a refused
 `settings.local.json` needs the root's). The Claude row carries
 `project_hooks_claude_prints`, each held file's digest taken in the same read as the
 rows it lists (`HeldFile.digest`); its Turn on sends them back as `prints`, a Claude
-turn-on without them is 400, `set_choice` refuses one whose files differ now
-(`ChoiceStale`, 409 `project_hooks_consent_stale`), and the yes covers only the files
+turn-on without them is 400, `set_choice` refuses one whose files differ now, or an
+empty `prints` on a folder that holds a file (`ChoiceStale`, 409
+`project_hooks_consent_stale`), and the yes covers only the files
 the row listed. Every hook entry gets a row: one with no string `command` (an `http`
 hook) or of another shape is shown as its JSON. The digests are part of the row's once-per-chat mark,
 so a changed file shows a new row. A folder whose held file the row cannot show

@@ -514,6 +514,13 @@ def claude_settings_consented(
     return bool(digest) and doc.get(_CLAUDE_PRINTS_KEY, {}).get(key, {}).get(name) == digest
 
 
+def _holds_claude_settings(key: str) -> bool:
+    """Whether a Claude session in *key* holds one of the folder's own settings files."""
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+    return any(folder_key(f.folder) == key for f in folder_hold(key).files)
+
+
 #: ``set_choice``'s *tier*: a KAS folder agent's own hooks, or the folder's own
 #: Claude Code settings files.
 TIER_KAS = "kas"
@@ -556,6 +563,10 @@ def set_choice(
     key = folder_key(folder)
     if key is None:
         raise ValueError("folder is not an existing directory")
+    # Read before the lock: the hold reads this record through ``_LOCK`` itself.
+    empty_row_on_held = (
+        enabled and tier != TIER_KAS and shown_claude_prints == {} and _holds_claude_settings(key)
+    )
     with _store_lock():
         doc = _load()
         folders = dict(doc.get("folders", {}))
@@ -574,7 +585,11 @@ def set_choice(
                 current = claude_settings_prints(key)
                 if shown_claude_prints is None:
                     claude[key] = current
-                elif any(current.get(n) != d for n, d in shown_claude_prints.items()):
+                elif empty_row_on_held or any(
+                    current.get(n) != d for n, d in shown_claude_prints.items()
+                ):
+                    # A row drawn with no digests (or other ones) never covers a
+                    # file the folder holds now: a new row shows what it would load.
                     raise ChoiceStale("the folder's Claude settings changed since they were shown")
                 else:
                     # Only the files the row showed: one it did not is held again
