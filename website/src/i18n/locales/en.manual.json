@@ -2690,6 +2690,8 @@
       "connection_lost_body": "We lost the connection to {{productName}}, which may have restarted. Start over to sign in again.",
       "sign_in_status_unavailable": "We could not check sign-in status",
       "owner_only": "Only the dashboard owner can manage Kiro sign-in.",
+      "crew_owner_only": "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+      "crew_signed_out": "This Crew isn't signed in to Kiro",
       "sign_in_to_kiro": "Sign in to Kiro",
       "skip_for_now": "Skip for now",
       "signing_in_with": "Signing in with {{provider}}",

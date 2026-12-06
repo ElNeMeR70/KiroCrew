@@ -6030,6 +6030,8 @@
       "connection_lost_body": "Perdimos la conexión con {{productName}}, que puede haberse reiniciado. Empieza de nuevo para volver a iniciar sesión.",
       "sign_in_status_unavailable": "No se pudo comprobar el estado del inicio de sesión",
       "owner_only": "Solo el propietario del panel puede gestionar el inicio de sesión de Kiro.",
+      "crew_owner_only": "Solo el propietario de la Crew puede iniciar o cerrar la sesión de esta Crew en Kiro.",
+      "crew_signed_out": "Esta Crew no ha iniciado sesión en Kiro",
       "sign_in_to_kiro": "Inicia sesión en Kiro",
       "skip_for_now": "Omitir por ahora",
       "signing_in_with": "Iniciando sesión con {{provider}}",

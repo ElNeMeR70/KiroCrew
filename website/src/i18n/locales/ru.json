@@ -6171,6 +6171,8 @@
       "connection_lost_body": "Связь с {{productName}} прервалась, возможно из-за перезапуска. Начни заново, чтобы снова войти.",
       "sign_in_status_unavailable": "Не удалось проверить состояние входа",
       "owner_only": "Управлять входом в Kiro может только владелец панели.",
+      "crew_owner_only": "Войти в Kiro от имени этой Crew или выйти из него может только владелец Crew.",
+      "crew_signed_out": "Вход в Kiro для этой Crew не выполнен",
       "sign_in_to_kiro": "Вход в Kiro",
       "skip_for_now": "Пропустить пока",
       "signing_in_with": "Вход через {{provider}}",

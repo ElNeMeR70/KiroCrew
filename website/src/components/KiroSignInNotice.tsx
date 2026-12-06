@@ -17,6 +17,8 @@ import { KIRO_ACCOUNT_SETTINGS_TAB } from '../pages/developer/kiroSignInLink'
 import { useKiroSignInOfferedQuery } from '../pages/developer/useKiroSignInOffered'
 import { signInLapsed } from '../pages/developer/kiroSignInState'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { SignInOwnerOnly } from './KasLoginGate'
 
 /**
  * How often the notice re-reads the stored sign-in.
@@ -133,12 +135,14 @@ export default function KiroSignInNotice() {
     statusQuery.errorUpdatedAt,
     () => statusQuery.refetch({ cancelRefetch: false }),
   )
+  const { notOwner } = useViewerIsNotOwner()
 
   if (pathname === settingsPath({ tab: KIRO_ACCOUNT_SETTINGS_TAB })) return null
 
   // Signing in again is the fix the user can make: the shared sign-in dialog,
   // opened over the stored sign-in, the same one Settings and the chat open.
-  const openSignIn = (
+  // For a Shared Crew teammate it is the Crew's owner's, so the notice says so.
+  const openSignIn = notOwner ? <SignInOwnerOnly text={i18nT('components.kasLogin.crew_owner_only')} /> : (
     <>
       <Btn primary data-testid="kiro-sign-in-notice-open" onClick={() => setSignInOpen(true)}>
         {i18nT('components.kiroSignInPrompt.sign_in')}

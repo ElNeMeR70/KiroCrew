@@ -5889,6 +5889,8 @@
       "connection_lost_body": "Die Verbindung zu {{productName}} wurde unterbrochen, vielleicht durch einen Neustart. Beginne neu, um dich wieder anzumelden.",
       "sign_in_status_unavailable": "Der Anmeldestatus konnte nicht geprüft werden",
       "owner_only": "Nur der Besitzer des Dashboards kann die Kiro-Anmeldung verwalten.",
+      "crew_owner_only": "Nur der Besitzer der Crew kann diese Crew bei Kiro anmelden oder abmelden.",
+      "crew_signed_out": "Diese Crew ist nicht bei Kiro angemeldet",
       "sign_in_to_kiro": "Bei Kiro anmelden",
       "skip_for_now": "Vorerst überspringen",
       "signing_in_with": "Anmeldung mit {{provider}}",

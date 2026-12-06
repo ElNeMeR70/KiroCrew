@@ -6030,6 +6030,8 @@
       "connection_lost_body": "Perdemos a conexão com o {{productName}}, que pode ter reiniciado. Comece de novo para fazer login outra vez.",
       "sign_in_status_unavailable": "Não foi possível verificar o status do login",
       "owner_only": "Só o proprietário do painel pode gerenciar o login no Kiro.",
+      "crew_owner_only": "Só o dono da Crew pode conectar esta Crew ao Kiro ou desconectá-la.",
+      "crew_signed_out": "Esta Crew não está conectada ao Kiro",
       "sign_in_to_kiro": "Fazer login no Kiro",
       "skip_for_now": "Ignorar por enquanto",
       "signing_in_with": "Fazendo login com {{provider}}",

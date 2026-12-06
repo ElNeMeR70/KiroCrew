@@ -10,6 +10,7 @@ import { kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import {
   KasLoginEmbedded,
   SIGN_IN_TEXT_BUTTON,
+  SignInOwnerOnly,
   SignInBackContext,
   type SignInBack,
   type SignInBackSlot,
@@ -19,6 +20,7 @@ import { useKasLoginStatus } from '../../hooks/useKasLogin'
 import { providerLabelFromWire } from '../../components/kasProviderLabel'
 import { CrewAccountNote, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { useSignedInAccount } from './kiroSignedInAccount'
 import ErrorNotice from '../../components/ErrorNotice'
 import { reportForError } from '../../utils/errorReport'
@@ -164,6 +166,9 @@ function KiroCliSignedInHeader({ name, isEmail }: { name: string; isEmail: boole
 function SignedInSummary({ status, onReauth, secondary = false }: { status: KasLoginStatus; onReauth: () => void; secondary?: boolean }) {
   const logout = useKiroSignOut(status.identity ?? '')
   const lapsed = signInLapsed(status)
+  // Signing the Crew in, switching its account and signing it out are the
+  // Crew's owner's: a teammate reads the account and the notice instead.
+  const { notOwner } = useViewerIsNotOwner()
   const provider = providerLabelFromWire(status.provider)
   const account = useSignedInAccount()
   const pending = !lapsed && !account.name && account.pending
@@ -258,6 +263,7 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           testId="kiro-sign-in-config-error"
         />
       ) : null}
+      {notOwner ? <SignInOwnerOnly className="mt-5 max-w-sm" text={i18nT('components.kasLogin.crew_owner_only')} /> : (
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
         {lapsed ? (
           <Btn type="button" primary onClick={onReauth} disabled={logout.isPending}>
@@ -279,6 +285,7 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           {i18nT('pages.developer.kiroSignInCard.sign_out')}
         </Btn>
       </div>
+      )}
       {/* askAgent on: the page holds no draft (sign-out is a single press), and
           an unwritable or corrupt vault store is exactly the kind of failure the
           agent can diagnose (`kirocrew doctor`, permissions on the data home). */}
@@ -350,12 +357,14 @@ function SignInBody({
  * the other services that run as the user's Kiro account, without depending on
  * `kiro-cli login`. It shows only what the current state needs. Signed out:
  * the ghost, "Sign in to Kiro", one line, and the sign-in choices the dialog
- * also carries (`KiroSignInFlow`, through `KasLoginEmbedded`'s card chrome); in
- * the device-code step the header says "Finish in your browser" and "Use another
- * way" sits above the code screen, which leaves its own heading to this header
- * (`SignInBackSlot.ownsHeading`). Signed in: the account header
- * (`SignedInSummary`), with an explicit "sign-in expired" state that asks the
- * user to sign in again instead of quietly falling back to kiro-cli's login.
+ * also carries (`KiroSignInFlow`, through `KasLoginEmbedded`'s card chrome), or
+ * for a Shared Crew teammate "This Crew isn't signed in to Kiro" and the
+ * owner-only notice in place of the choices; in the device-code step the header
+ * says "Finish in your browser" and "Use another way" sits above the code screen,
+ * which leaves its own heading to this header (`SignInBackSlot.ownsHeading`).
+ * Signed in: the account header (`SignedInSummary`), with an explicit "sign-in
+ * expired" state that asks the user to sign in again instead of quietly falling
+ * back to kiro-cli's login.
  * Signed out while sessions run on kiro-cli's login (`using_kiro_cli`): the
  * header names that account (`KiroCliSignedInHeader`), the notice under it says
  * signing in here is optional, and the sign-in choices show in place below.
@@ -397,6 +406,8 @@ export function KiroSignInCard() {
     lastAuthenticated.current = authenticated
   }, [authenticated, observed, queryClient])
   const signedOut = observed !== undefined && !authenticated
+  // A Shared Crew teammate cannot sign the Crew in: their hero says it is not signed in.
+  const { notOwner } = useViewerIsNotOwner()
   // Signed out here while sessions run on kiro-cli's login: the header names that
   // account, and this app's own sign-in choices still show in place under it.
   // The code step keeps the normal header, which names the step.
@@ -440,7 +451,9 @@ export function KiroSignInCard() {
         <div className="mb-6 flex flex-col items-center text-center" data-testid="kiro-sign-in-hero">
           <LookingGhost size={72} />
           <h2 className="mt-4 text-2xl font-bold tracking-tight text-text-strong">
-            {i18nT(back ? 'components.kasLogin.finish_in_browser' : 'components.kasLogin.sign_in_to_kiro')}
+            {i18nT(back
+              ? 'components.kasLogin.finish_in_browser'
+              : notOwner ? 'components.kasLogin.crew_signed_out' : 'components.kasLogin.sign_in_to_kiro')}
           </h2>
           <p className="mt-1 text-sm text-muted">
             {i18nT(back ? 'pages.developer.kiroSignInCard.code_step_hint' : 'pages.developer.kiroSignInCard.signed_out_hint')}

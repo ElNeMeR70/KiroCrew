@@ -26,6 +26,7 @@ vi.mock('../api/client', async importOriginal => {
       ...mod.api,
       kasLoginStatus: vi.fn(),
       kirocrewConfig: vi.fn(),
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
@@ -97,6 +98,7 @@ beforeEach(() => {
   navigate.mockReset()
   kasLoginStatus.mockReset()
   kirocrewConfig.mockReset()
+  vi.mocked(api.viewerOwnerOk).mockReset()
 })
 
 // Unmount first so no query timer fires on the fake clock, then restore real
@@ -107,6 +109,19 @@ afterEach(() => {
 })
 
 describe('KiroSignInNotice', () => {
+  it("tells a Shared Crew teammate that signing the Crew in again is the owner's, with no Sign in", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    backend('kas')
+    kasLoginStatus.mockResolvedValue(EXPIRED)
+    renderWithProviders(<KiroSignInNotice />)
+    const el = await findNotice()
+    expect(el).toHaveTextContent(EXPIRED_BODY)
+    expect(await within(el).findByTestId('kas-login-owner-only')).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    expect(within(el).queryByTestId('kiro-sign-in-notice-open')).not.toBeInTheDocument()
+  })
+
   it('shows an expired sign-in with nothing to renew it at the same weight as a refusal', async () => {
     backend('kas')
     kasLoginStatus.mockResolvedValue(EXPIRED)
