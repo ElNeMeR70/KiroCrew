@@ -32,6 +32,7 @@ from kiro_crew.cron_service.auto_vouch import (
     baseline_missing,
     ensure_baseline,
     publish_store,
+    retry_pending_drop,
     strip_unvouched_jobs,
     vouch_loaded_jobs,
 )
@@ -253,6 +254,7 @@ def _sync(self: CronService) -> None:
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
+    retry_pending_drop(self._path.parent)
     if not self._path.exists():
         if baseline_missing(self._path.parent):
             # The start-up baseline was skipped (its lock was busy): retry it.
