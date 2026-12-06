@@ -937,9 +937,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             carried_settings = dict(options.get("settings") or {})
             carried_permissions = dict(carried_settings.get("permissions") or {})
             for kind in _CLAUDE_CARRIED_PERMISSION_KEYS:
-                held_rules = list(carried_permissions.get(kind) or [])
-                held_rules.extend(
-                    r for k, r in hold.restrictions if k == kind and r not in held_rules
+                # dict.fromkeys: ordered and linear, however long the held rule list.
+                held_rules = list(
+                    dict.fromkeys(
+                        [
+                            *(carried_permissions.get(kind) or []),
+                            *(r for k, r in hold.restrictions if k == kind),
+                        ]
+                    )
                 )
                 if held_rules:
                     carried_permissions[kind] = held_rules

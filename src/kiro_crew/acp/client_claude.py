@@ -291,6 +291,21 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
 
+    def project_settings_excluded_cause(self) -> str:
+        """Why this session leaves every project settings tier out, or ``""``.
+
+        Non-empty when the session took the exclusion path for a ``settings.local.json``
+        Crew does not own (``_exclude_foreign_local_settings``, or a shared-runtime
+        session's ``_session_mcp_excludes_local``): no owner's yes makes the folder's
+        own settings load then. A str, so the shared runtime's harness-state read
+        (``AcpSessionProvider._harness_state_text``) forwards it.
+        """
+        if getattr(self, "_claude_local_settings_excluded", False) is True or (
+            getattr(self, "_session_mcp_excludes_local", False) is True
+        ):
+            return "settings.local.json is not Crew's"
+        return ""
+
     @property
     def loads_project_memory(self) -> bool:
         """Whether the last ``session/new`` or ``session/load`` envelope sent carried no

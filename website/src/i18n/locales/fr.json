@@ -9773,7 +9773,7 @@
         "err_full": "Crew a enregistré le nombre maximal de choix de dossier, donc celui-ci n'a pas été enregistré. Supprime d'anciennes entrées de project_hooks_consent.json, puis réessaie.",
         "err_write": "Crew n'a pas pu enregistrer ton choix pour ce dossier. Consulte le journal de la passerelle, puis réessaie.",
         "err_folder": "Crew n'a pas trouvé ce dossier, donc ton choix n'a pas été enregistré. Recharge la page, puis réessaie.",
-        "err_stale": "Les paramètres de ce dossier ont changé après que cette ligne les a affichés, donc rien n'a été activé. Démarrez une nouvelle discussion pour voir les paramètres actuels.",
+        "err_stale": "Les paramètres de ce dossier ont changé après que cette ligne les a affichés, donc rien n'a été activé. Démarre une nouvelle discussion pour voir les paramètres actuels.",
         "err_other": "Crew n'a pas enregistré ton choix. Recharge la page, puis réessaie.",
         "read_failed": "Crew n'a pas pu vérifier si les hooks du projet sont activés. Recharge la page pour voir leur état actuel.",
         "details": "Détails",

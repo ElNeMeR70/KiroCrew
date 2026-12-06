@@ -128,6 +128,10 @@ class HeldFile:
     hooks: tuple[tuple[str, str], ...] = ()
     #: ``(key, JSON text)`` for each other key it would set.
     values: tuple[tuple[str, str], ...] = ()
+    #: What a yes to this file is bound to (:func:`granting_digest`), taken from the
+    #: same read as the rows above, so a row's Turn on names the bytes it showed.
+    #: ``""`` when the row cannot show the file.
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -238,17 +242,30 @@ def local_rules_apply_untrusted(folder: Path) -> bool:
 
 def _hook_commands(data: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     """``(event, command)`` for each command hook in Claude Code's ``hooks`` shape."""
+    import json
+
+    def shown(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, default=str)
+
     hooks = data.get("hooks")
     found: list[tuple[str, str]] = []
     if not isinstance(hooks, dict):
         return ()
+    # Every entry gets a row, so a Turn on never covers a hook its row left out:
+    # one with no string ``command`` (an ``http`` hook, say), or a part of another
+    # shape, is shown as its JSON.
     for event, groups in hooks.items():
-        for group in groups if isinstance(groups, list) else []:
+        if not isinstance(groups, list):
+            found.append((str(event), shown(groups)))
+            continue
+        for group in groups:
             entries = group.get("hooks") if isinstance(group, dict) else None
-            for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entries, list):
+                found.append((str(event), shown(group)))
+                continue
+            for entry in entries:
                 command = entry.get("command") if isinstance(entry, dict) else None
-                if isinstance(command, str):
-                    found.append((str(event), command))
+                found.append((str(event), command if isinstance(command, str) else shown(entry)))
     return tuple(found)
 
 
@@ -258,8 +275,8 @@ def _values(data: dict[str, Any], keys: tuple[str, ...]) -> tuple[tuple[str, str
     found: list[tuple[str, str]] = []
     permissions = data.get("permissions")
     for key in keys:
-        if key == "hooks":
-            continue
+        if key == "hooks" and isinstance(data.get("hooks"), dict):
+            continue  # its rows are the hook commands (:func:`_hook_commands`)
         if key.startswith("permissions.") and isinstance(permissions, dict):
             value = permissions.get(key.split(".", 1)[1])
         else:
@@ -493,8 +510,10 @@ def project_settings_hold(
     except (OSError, RuntimeError):
         pass
     held: list[HeldFile] = []
-    carried: list[tuple[str, str]] = []
-    switches: list[tuple[str, object]] = []
+    # Dicts, not lists: a file can carry a very long rule list, and a membership
+    # scan per rule would be quadratic.
+    carried: dict[tuple[str, str], None] = {}
+    switches: dict[tuple[str, object], None] = {}
     unread: list[Path] = []
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
@@ -531,8 +550,8 @@ def project_settings_hold(
                 unread.append(path)
             held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
             parsed = _parse(large)
-            carried.extend(r for r in _restrictions(parsed) if r not in carried)
-            switches.extend(w for w in _switches(parsed) if w not in switches)
+            carried.update(dict.fromkeys(_restrictions(parsed)))
+            switches.update(dict.fromkeys(_switches(parsed)))
             continue
         data = _parse(raw)
         local_untrusted = tier == "local" and local_rules_apply_untrusted(folder)
@@ -541,17 +560,17 @@ def project_settings_hold(
             if data is not None
             else (UNREADABLE,)
         )
-        if not keys or _consented(
-            folder, name, granting_digest(raw, local_untrusted=local_untrusted)
-        ):
+        digest = granting_digest(raw, local_untrusted=local_untrusted)
+        if not keys or _consented(folder, name, digest):
             continue
         if _too_deep(raw):
             unread.append(path)
         hooks = _hook_commands(data) if data is not None else ()
         values = _values(data, keys) if data is not None else ()
-        held.append(HeldFile(tier, folder, path, keys, hooks, values))
-        carried.extend(r for r in _restrictions(data) if r not in carried)
-        switches.extend(w for w in _switches(data) if w not in switches)
+        shown = digest if data is not None else ""
+        held.append(HeldFile(tier, folder, path, keys, hooks, values, shown))
+        carried.update(dict.fromkeys(_restrictions(data)))
+        switches.update(dict.fromkeys(_switches(data)))
     return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread), tuple(switches))
 
 
@@ -592,17 +611,33 @@ HELD_SETTINGS_KEY_PREFIX = "claude.projectSettings["
 ALLOW_COMMAND = "kirocrew project-settings allow"
 
 
+def session_excludes_project_settings(provider: object) -> bool:
+    """Whether *provider*'s session leaves every project settings tier out on its own.
+
+    Then no owner's yes makes the folder's settings load, so nothing offers one. Read
+    from the provider (``LLMProvider.project_settings_excluded``) or a bare client.
+    """
+    read = getattr(provider, "project_settings_excluded", None)
+    if callable(read):
+        return read() is True
+    cause = getattr(provider, "project_settings_excluded_cause", None)
+    return callable(cause) and bool(cause())
+
+
 def held_settings_keys(provider: object) -> tuple[str, ...]:
     """One key per folder whose Claude settings files *provider*'s session holds.
 
-    ``()`` off the Claude backend, without a work dir, or when the read fails.
-    Blocking: call it off the loop.
+    ``()`` off the Claude backend, without a work dir, for a session that leaves every
+    project tier out on its own (:func:`session_excludes_project_settings`), or when
+    the read fails. Blocking: call it off the loop.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SEED_LOCAL_SETTINGS
     from kiro_crew.agent_sdk.capabilities import capabilities_of
 
     try:
         if capabilities_of(provider).backend not in ACP_BACKENDS_SEED_LOCAL_SETTINGS:
+            return ()
+        if session_excludes_project_settings(provider):
             return ()
         cwd = getattr(provider, "cwd", "")
         if not isinstance(cwd, str) or not cwd:

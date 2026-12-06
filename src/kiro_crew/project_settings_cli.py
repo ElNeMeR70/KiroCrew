@@ -63,7 +63,10 @@ def _status(folder: str) -> int:
             print(f"   sets {key}: {redact_credentials(value)[0]}")
         for event, command in item.hooks:
             print(f"   runs on {event}: {redact_credentials(command)[0]}")
-    print(f"To let them load: kirocrew project-settings allow {folder}")
+    # Each file is covered by its own folder's yes: a repository root's
+    # settings.local.json by the root's, not the sub-folder's.
+    for owner in dict.fromkeys(str(item.folder) for item in held):
+        print(f"To let them load: kirocrew project-settings allow {owner}")
     return 0
 
 
@@ -103,13 +106,14 @@ def _run(args: argparse.Namespace) -> int:
     if action == "allow":
         from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 
-        left = [
-            f for f in folder_hold(key).files if project_hooks_consent.folder_key(f.folder) == key
-        ]
+        left = folder_hold(key).files
         if left:
-            # A file no yes can cover (not a regular file, or past the size bound).
+            # A file of another folder (a repository root's), or one no yes can
+            # cover (not a regular file, or past the size bound).
             for item in left:
-                print(f"❌ still held: {item.path} {', '.join(item.keys)}", file=sys.stderr)
+                owner = project_hooks_consent.folder_key(item.folder) or str(item.folder)
+                fix = f" (run: kirocrew project-settings allow {owner})" if owner != key else ""
+                print(f"❌ still held: {item.path} {', '.join(item.keys)}{fix}", file=sys.stderr)
             return 1
         print(f"✅ {key}: its settings load from the next session, until they change.")
     else:

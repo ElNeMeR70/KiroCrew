@@ -1154,6 +1154,14 @@ class AcpProvider(LLMProvider):
         # session carries no such record, so Crew keeps its copy there.
         return isinstance(self._client, AcpClient) and self._client.loads_project_memory
 
+    def project_settings_excluded(self) -> bool:
+        client = self._client
+        if isinstance(client, AcpSessionProvider):
+            # The shared runtime keeps the per-chat client's state on its harness state.
+            return bool(client._harness_state_text("project_settings_excluded_cause"))
+        read = getattr(client, "project_settings_excluded_cause", None)
+        return callable(read) and bool(read())
+
     def note_user_message(self, text: str) -> None:
         # Only the shared runtime's session starts a KAS sign-in; the direct
         # client gets the engine's own OAuth requests and has no trigger.

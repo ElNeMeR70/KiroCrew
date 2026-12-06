@@ -1454,11 +1454,15 @@ file shows each card its own state. Each card's Turn on sends its tier with the 
 fingerprints: a Claude yes leaves the KAS choice as it found it (a placeholder
 fingerprint: `_KAS_UNSET` reads as no Crew choice, so kiro-cli's trust still decides;
 `_KAS_OFF` keeps an earlier off), a KAS yes covers no Claude file, and an off turns
-both off. `kirocrew project-settings allow` covers both. The Claude row carries
-`project_hooks_claude_prints`, the digests (`claude_settings_prints`) of the files it
-shows; its Turn on sends them back as `prints`, a Claude turn-on without them is 400,
-and `set_choice` refuses one whose files differ now (`ChoiceStale`, 409
-`project_hooks_consent_stale`). The digests are part of the row's once-per-chat mark,
+both off. `kirocrew project-settings allow` covers both; `status` and a refused
+`allow` name the folder whose yes covers each file (a repository root's own
+`settings.local.json` needs the root's). The Claude row carries
+`project_hooks_claude_prints`, each held file's digest taken in the same read as the
+rows it lists (`HeldFile.digest`); its Turn on sends them back as `prints`, a Claude
+turn-on without them is 400, `set_choice` refuses one whose files differ now
+(`ChoiceStale`, 409 `project_hooks_consent_stale`), and the yes covers only the files
+the row listed. Every hook entry gets a row: one with no string `command` (an `http`
+hook) or of another shape is shown as its JSON. The digests are part of the row's once-per-chat mark,
 so a changed file shows a new row. A folder whose held file the row cannot show
 (`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on that names
 `kirocrew project-settings allow <folder>`, as a row with too many rows does. The CLI is
@@ -1466,8 +1470,12 @@ a second writer process, so every load-modify-write of the record holds `_store_
 an advisory lock on the record itself (`platform_compat.file_lock`, past the data on
 Windows) inside the thread lock; a missing record is created empty under that lock,
 and a zero-byte record reads as no choice. A session that took the exclusion path for the
-user's own `settings.local.json` (`_claude_local_settings_excluded`) gets no row: its
-`settingSources` is `["user"]`, so a yes would load nothing.
+user's own `settings.local.json` gets no row and no run notice: its `settingSources` is
+`["user"]`, so a yes would load nothing. The turn reads that through the provider
+(`LLMProvider.project_settings_excluded`, from the client's
+`project_settings_excluded_cause`, or the shared runtime's harness state;
+`claude_project_settings_gate.session_excludes_project_settings`). Held rules and
+switches are deduplicated with ordered dicts, so a long rule list stays linear.
 
 Runs outside the dashboard name the folder too. `spec_hooks._observer_turn_spec_hooks`
 puts one `claude.projectSettings[<folder>]` key per held folder in `TurnSpecHooks.lost`

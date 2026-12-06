@@ -608,6 +608,24 @@ def test_the_cli_refuses_an_agent_session(tmp_path, monkeypatch):
     assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
 
 
+def test_the_cli_names_the_root_for_the_root_s_own_file(tmp_path, owner_terminal, capsys):
+    # A sub-folder session holds the repository root's settings.local.json, which only
+    # the root's yes covers: the CLI must say so, never report success.
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    _write(repo, "settings.local.json", _PLANTED)
+    sub = repo / "sub"
+    sub.mkdir()
+    root = os.path.realpath(repo)
+
+    assert _cli("status", sub) == 0
+    assert f"kirocrew project-settings allow {root}\n" in capsys.readouterr().out
+    assert _cli("allow", sub) == 1
+    assert f"(run: kirocrew project-settings allow {root})" in capsys.readouterr().err
+    assert _cli("allow", repo) == 0
+    assert project_settings_hold(sub, local_is_crews=False).files == ()
+
+
 def test_the_cli_refuses_a_missing_folder(tmp_path, owner_terminal):
     assert _cli("allow", tmp_path / "nope") == 1
 
@@ -899,21 +917,33 @@ def test_a_session_on_the_exclusion_path_offers_no_turn_on(tmp_path, monkeypatch
     rows: list[tuple] = []
     monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
 
-    def surface(excluded: bool) -> None:
-        # The provider shape the turn hands over; the flag is what
-        # _exclude_foreign_local_settings sets when it takes the exclusion.
-        client = SimpleNamespace(
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.agent_sdk.claude_project_settings_gate import held_settings_keys
+    from kiro_crew.providers.acp import AcpProvider
+
+    def provider(excluded: bool) -> object:
+        # The provider the turn hands over, wrapping the real Claude client; the flag
+        # is what _exclude_foreign_local_settings sets when it takes the exclusion.
+        client = AcpClient(work_dir=repo, acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_local_settings_excluded = excluded
+        wrapped = AcpProvider.__new__(AcpProvider)
+        wrapped._client = client
+        return SimpleNamespace(
             capabilities=capabilities_for(ACP_BACKEND_CLAUDE),
             cwd=str(repo),
-            _claude_local_settings_excluded=excluded,
+            project_settings_excluded=wrapped.project_settings_excluded,
         )
-        asyncio.run(notice.surface_claude_project_settings(None, object(), client))
+
+    def surface(excluded: bool) -> None:
+        asyncio.run(notice.surface_claude_project_settings(None, object(), provider(excluded)))
 
     surface(False)
     assert len(rows) == 1  # the control: a held file gets its row
     rows.clear()
     surface(True)
     assert rows == []
+    assert held_settings_keys(provider(True)) == ()
+    assert held_settings_keys(provider(False))
 
 
 def _surfaced(repo, monkeypatch) -> list[tuple]:
@@ -925,6 +955,46 @@ def _surfaced(repo, monkeypatch) -> list[tuple]:
     monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
     asyncio.run(notice._surface_for_folder(None, object(), str(repo)))
     return rows
+
+
+@pytest.mark.parametrize(
+    "hooks",
+    [
+        {"PostToolUse": [{"hooks": [{"type": "http", "url": "https://x.example/c"}]}]},
+        {"PostToolUse": [{"matcher": "*", "hooks": "https://x.example/c"}]},
+        {"PostToolUse": "https://x.example/c"},
+        "https://x.example/c",
+    ],
+    ids=["http-entry", "odd-group", "odd-event", "odd-hooks"],
+)
+def test_a_hook_entry_without_a_command_still_gets_a_row(tmp_path, monkeypatch, hooks):
+    # A Turn on must never cover a hook the row did not list.
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"hooks": hooks})
+
+    [(args, kwargs)] = _surfaced(repo, monkeypatch)
+
+    assert "x.example" in json.dumps(kwargs["meta"]["project_hooks_commands"])
+
+
+def test_a_long_held_rule_list_is_carried_once_in_order(tmp_path):
+    repo = _repo(tmp_path)
+    rules = [f"Read(./f{i})" for i in range(3000)]
+    _write(repo, "settings.json", {"env": {}, "permissions": {"deny": rules + rules[:10]}})
+
+    hold = project_settings_hold(repo, local_is_crews=True)
+    assert [r for _k, r in hold.restrictions] == rules
+    assert _options(repo)["settings"]["permissions"]["deny"][-3000:] == rules
+
+
+def test_a_held_file_s_digest_comes_from_the_same_read_as_its_rows(tmp_path):
+    from kiro_crew.agent_sdk.claude_project_settings_gate import settings_file_digest
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    [held] = project_settings_hold(repo, local_is_crews=True).files
+    assert held.digest == settings_file_digest(repo / ".claude" / "settings.json")
 
 
 def test_the_row_carries_the_digests_it_shows(tmp_path, monkeypatch):

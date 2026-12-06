@@ -68,9 +68,11 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
     by_folder: dict[str, dict[str, Any]] = {}
     for held in hold.files:
         entry = by_folder.setdefault(
-            str(held.folder), {"paths": [], "keys": [], "rows": [], "unread": []}
+            str(held.folder), {"paths": [], "keys": [], "rows": [], "unread": [], "prints": {}}
         )
         entry["paths"].append(str(held.path))
+        if getattr(held, "digest", ""):
+            entry["prints"][held.path.name] = held.digest
         if held.path in getattr(hold, "restrictions_unread", ()):
             entry["unread"].append(str(held.path))
         entry["keys"].extend(k for k in held.keys if k not in entry["keys"])
@@ -93,11 +95,16 @@ async def surface_claude_project_settings(state: Any, slot: Any, client: Any) ->
             return
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         return
-    if getattr(client, "_claude_local_settings_excluded", False) is True or (
-        getattr(client, "_session_mcp_excludes_local", False) is True
-    ):
-        # This session leaves every project tier out for the user's own
-        # settings.local.json, so a yes would load nothing: no Turn on to offer.
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        session_excludes_project_settings,
+    )
+
+    try:
+        if session_excludes_project_settings(client):
+            # This session leaves every project tier out for the user's own
+            # settings.local.json, so a yes would load nothing: no Turn on to offer.
+            return
+    except Exception:  # noqa: BLE001 - a notice must never fail a turn
         return
     await _surface_for_folder(state, slot, getattr(client, "cwd", ""))
 
@@ -141,7 +148,7 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     from kiro_crew.dashboard.chat_utils import SPEC_HOOKS_NOTICE_KIND
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
     from kiro_crew.dashboard.state import append_and_surface
-    from kiro_crew.project_hooks_consent import claude_settings_prints, folder_key
+    from kiro_crew.project_hooks_consent import folder_key
 
     _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
 
@@ -164,15 +171,9 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
                 entry["paths"], entry["keys"], on=False, unread=entry["unread"]
             )
         )
-        try:
-            # What a Turn on from this row may cover: the digests of the files as
-            # shown. A file that changes after this shows a new row.
-            # shortcut: read just after the hold, not in the same read; a rewrite
-            # between the two is refused at the click only if it lands after this.
-            prints = await asyncio.to_thread(claude_settings_prints, key)
-        except Exception:  # noqa: BLE001 - a notice must never fail a turn
-            logger.debug("could not take the Claude settings digests", exc_info=True)
-            continue
+        # What a Turn on from this row may cover: each held file's digest, taken in
+        # the same read as the rows it shows. A changed file shows a new row.
+        prints: dict[str, str] = entry["prints"]
         if not _session_notice_is_new(slot, text, key, *sorted(prints.items())) and not again:
             continue
         more = ""

@@ -74,13 +74,13 @@ def _store_lock() -> Iterator[None]:
     """
     import stat
 
-    from kiro_crew.platform_compat import file_lock
+    from kiro_crew.platform_compat import file_lock, open_create_or_existing
 
     with _LOCK:
         path = project_hooks_consent_path()
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+        flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-        fd = os.open(path, flags, 0o600)
+        fd = open_create_or_existing(path, flags, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -542,8 +542,8 @@ def set_choice(
     and covers nothing new there. An ``off`` turns both off.
 
     *shown_claude_prints* is what the row the owner clicked showed
-    (:func:`claude_settings_prints` when it was drawn): an ``on`` covering the
-    Claude tier is refused with :class:`ChoiceStale` when the files differ now.
+    (``{file name: digest}`` of the held files it listed): the ``on`` covers only those
+    files, and is refused with :class:`ChoiceStale` when one of them differs now.
 
     Raises ``ValueError`` for a folder that is not a directory or an unknown tier,
     :class:`StoreFull`, and ``OSError`` (:class:`StoreUnreadable` included) when the
@@ -570,9 +570,15 @@ def set_choice(
         if enabled:
             if tier != TIER_KAS:
                 current = claude_settings_prints(key)
-                if shown_claude_prints is not None and current != shown_claude_prints:
+                if shown_claude_prints is None:
+                    claude[key] = current
+                elif any(current.get(n) != d for n, d in shown_claude_prints.items()):
                     raise ChoiceStale("the folder's Claude settings changed since they were shown")
-                claude[key] = current
+                else:
+                    # Only the files the row showed: one it did not is held again
+                    # and gets its own row.
+                    kept = claude.get(key, {}) if was_on else {}
+                    claude[key] = {**kept, **shown_claude_prints}
             elif not was_on:
                 claude[key] = {}
             if tier != TIER_CLAUDE:
