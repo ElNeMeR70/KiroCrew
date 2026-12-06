@@ -449,15 +449,32 @@ def claude_settings_consented(
     return bool(digest) and doc.get(_CLAUDE_PRINTS_KEY, {}).get(key, {}).get(name) == digest
 
 
-def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
+#: ``set_choice``'s *tier*: a KAS folder agent's own hooks, or the folder's own
+#: Claude Code settings files.
+TIER_KAS = "kas"
+TIER_CLAUDE = "claude"
+
+#: The KAS fingerprint a Claude-only ``on`` records when KAS had none, so the
+#: adopt-on-first-read path of :func:`crew_choice` does not take that ``on`` as a
+#: yes to the folder's hooks. No hook scan digests to it.
+_NO_KAS_YES = "0" * 64
+
+
+def set_choice(folder: str | os.PathLike[str], enabled: bool, tier: str | None = None) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
 
-    An ``on`` also records the digest of each Claude settings file the folder holds
-    now (:func:`claude_settings_consented`); an ``off`` drops them.
+    An ``on`` covers what the folder holds now: for :data:`TIER_KAS` its hooks
+    (:func:`hooks_fingerprint`), for :data:`TIER_CLAUDE` the digest of each Claude
+    settings file (:func:`claude_settings_consented`), for ``None`` (the CLI's
+    ``allow``) both. A one-tier ``on`` keeps what the other tier was already given
+    and covers nothing new there. An ``off`` turns both off.
 
-    Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
-    and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
+    Raises ``ValueError`` for a folder that is not a directory or an unknown tier,
+    :class:`StoreFull`, and ``OSError`` (:class:`StoreUnreadable` included) when the
+    record cannot be read.
     """
+    if tier not in (None, TIER_KAS, TIER_CLAUDE):
+        raise ValueError("tier must be kas or claude")
     key = folder_key(folder)
     if key is None:
         raise ValueError("folder is not an existing directory")
@@ -468,14 +485,20 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
             # Never evict: a dropped Crew turn-off would hand the folder back to
             # kiro-cli's trust and start its hooks again.
             raise StoreFull("the project-hooks record holds the most folders it can")
+        was_on = folders.get(key) == ON
         folders[key] = ON if enabled else OFF
         doc["folders"] = folders
-        # The "on" covers the hooks the folder holds now (:func:`hooks_fingerprint`).
         prints = dict(doc.get("hook_fingerprints", {}))
         claude = dict(doc.get(_CLAUDE_PRINTS_KEY, {}))
         if enabled:
-            prints[key] = hooks_fingerprint(key)
-            claude[key] = _claude_settings_prints(key)
+            if tier != TIER_CLAUDE:
+                prints[key] = hooks_fingerprint(key)
+            elif not was_on:
+                prints[key] = _NO_KAS_YES
+            if tier != TIER_KAS:
+                claude[key] = _claude_settings_prints(key)
+            elif not was_on:
+                claude[key] = {}
         else:
             prints.pop(key, None)
             claude.pop(key, None)

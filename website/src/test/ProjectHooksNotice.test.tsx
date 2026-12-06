@@ -101,7 +101,17 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={row('kiro_cli')} askAgent={false} />)
     fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-saved')).toBeTruthy())
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false)
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false, 'kas')
+  })
+
+  it('records a Claude settings row choice for the Claude tier only', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
+    const claudeRow = row('off')
+    ;(claudeRow.meta as Record<string, unknown>).project_hooks_tier = 'claude'
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'claude'))
   })
 
   it('says the new state next to Saved after a successful Turn on', async () => {
@@ -118,7 +128,7 @@ describe('ProjectHooksNotice', () => {
     const undo = screen.getByTestId('project-hooks-notice-toggle')
     expect(undo.textContent).toBe('Turn off')
     fireEvent.click(undo)
-    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenLastCalledWith('/work/repo', false))
+    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenLastCalledWith('/work/repo', false, 'kas'))
     // Back to the row's own state: its own text, and Turn on again.
     await waitFor(() =>
       expect(document.body.textContent).not.toContain('running because you turned them on'),
@@ -134,7 +144,7 @@ describe('ProjectHooksNotice', () => {
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('Reload the page'))
     expect(screen.getByTestId('project-hooks-notice-error').textContent).not.toContain('refused')
     expect(screen.getByTestId('project-hooks-notice-error-details').textContent).toContain('refused')
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true)
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'kas')
   })
 
   it('lists each hook event and command, read-only, behind Show commands', () => {

@@ -933,7 +933,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         seed = getattr(self, "_claude_project_settings_seed", None)
         if isinstance(seed, dict) and seed:
             options["settings"] = json.loads(json.dumps(seed))
-        if hold.restrictions:
+        if hold.restrictions or hold.switches:
             carried_settings = dict(options.get("settings") or {})
             carried_permissions = dict(carried_settings.get("permissions") or {})
             for kind in _CLAUDE_CARRIED_PERMISSION_KEYS:
@@ -943,7 +943,15 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
                 )
                 if held_rules:
                     carried_permissions[kind] = held_rules
-            carried_settings["permissions"] = carried_permissions
+            # A held file's switch set to its restricting value (disableAllHooks:
+            # true and the like) still restricts the session.
+            for key, value in hold.switches:
+                if key.startswith("permissions."):
+                    carried_permissions[key.split(".", 1)[1]] = value
+                else:
+                    carried_settings[key] = value
+            if carried_permissions:
+                carried_settings["permissions"] = carried_permissions
             options["settings"] = carried_settings
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:

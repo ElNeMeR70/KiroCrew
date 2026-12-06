@@ -1,9 +1,10 @@
 """Dashboard handler for the owner's per-folder project-hooks choice.
 
-``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool}`` records
-whether a KAS session in *folder* runs a folder agent's own ``hooks``, and
-whether a Claude session loads the folder's own ``.claude`` settings files
-(``kiro_crew.project_hooks_consent``). ``GET /api/project-hooks/consent?folder=``
+``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "tier"?: str}``
+records, for the card's own tier, whether a KAS session in *folder* runs a folder
+agent's own ``hooks`` (``kas``, the default) or a Claude session loads the folder's
+own ``.claude`` settings files (``claude``) (``kiro_crew.project_hooks_consent``).
+A yes on one tier never covers the other's files. ``GET /api/project-hooks/consent?folder=``
 reads one folder's current state back, read-only. Both are OWNER-gated, the same
 gate the other consent records use: a Slack-allow-listed non-owner authenticates
 with ``app == ""`` too, and the owner predicate refuses them. Every change is
@@ -151,16 +152,17 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
     folder = body.get("folder") if isinstance(body, dict) else None
     enabled = body.get("enabled") if isinstance(body, dict) else None
-    if not isinstance(enabled, bool) or not _folder_param_ok(folder):
+    tier = body.get("tier", "kas") if isinstance(body, dict) else None
+    if not isinstance(enabled, bool) or not _folder_param_ok(folder) or tier not in _TIERS:
         return web.json_response(
             {
-                "error": "folder must be an absolute path and enabled a boolean",
+                "error": "folder must be an absolute path, enabled a boolean and tier kas or claude",
                 "code": _CODE_INVALID_BODY,
             },
             status=400,
         )
     try:
-        key = await asyncio.to_thread(project_hooks_consent.set_choice, folder, enabled)
+        key = await asyncio.to_thread(project_hooks_consent.set_choice, folder, enabled, tier)
     except ValueError:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400
@@ -173,6 +175,6 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
             {"error": "could not record the choice", "code": _CODE_WRITE_FAILED}, status=500
         )
     await asyncio.to_thread(
-        _audit, caller=caller, outcome="enabled" if enabled else "disabled", detail=key
+        _audit, caller=caller, outcome="enabled" if enabled else "disabled", detail=f"{tier} {key}"
     )
     return web.json_response({"ok": True, "enabled": enabled})

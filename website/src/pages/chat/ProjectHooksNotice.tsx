@@ -83,7 +83,7 @@ export default memo(function ProjectHooksNotice({
     setState('saving')
     setError(null)
     try {
-      await api.setProjectHooksConsent(folder, enable)
+      await api.setProjectHooksConsent(folder, enable, tier)
       setIsOn(enable)
       setState('saved')
       void readBack()

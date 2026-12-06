@@ -140,6 +140,10 @@ class ProjectSettingsHold:
     #: Held files whose deny and ask rules could not be read safely. Their tier stays
     #: out and the session starts; the notice says those rules do not apply.
     restrictions_unread: tuple[Path, ...] = ()
+    #: ``(key, value)``: the held files' switches set to their restricting value
+    #: (:data:`_INERT_AT_VALUE`; a ``permissions.`` key for
+    #: :data:`_INERT_PERMISSION_AT_VALUE`), carried inline with the rules above.
+    switches: tuple[tuple[str, object], ...] = ()
 
     @property
     def tiers(self) -> tuple[str, ...]:
@@ -216,8 +220,15 @@ def local_rules_apply_untrusted(folder: Path) -> bool:
     session never shows (Claude Code's permissions docs, "When your local settings file
     needs trust").
     """
+    import os
+
     try:
-        if (folder / ".claude").is_symlink():
+        claude = folder / ".claude"
+        # ``realpath`` also sees a Windows junction, which ``is_symlink`` does not
+        # and Claude Code (Node's ``lstat``) treats as a link.
+        if claude.is_symlink() or (
+            claude.exists() and Path(os.path.realpath(claude)) != folder.resolve() / ".claude"
+        ):
             return True
         start = folder.resolve()
         return not any((p / ".git").exists() for p in (start, *start.parents))
@@ -266,6 +277,22 @@ def _restrictions(data: dict[str, Any] | None) -> list[tuple[str, str]]:
         rules = permissions.get(kind)
         if isinstance(rules, list):
             found.extend((kind, rule) for rule in rules if isinstance(rule, str))
+    return found
+
+
+def _switches(data: dict[str, Any] | None) -> list[tuple[str, object]]:
+    if not isinstance(data, dict):
+        return []
+    found: list[tuple[str, object]] = [
+        (k, v) for k, v in _INERT_AT_VALUE.items() if k in data and data[k] == v
+    ]
+    permissions = data.get("permissions")
+    if isinstance(permissions, dict):
+        found.extend(
+            (f"permissions.{k}", v)
+            for k, v in _INERT_PERMISSION_AT_VALUE.items()
+            if k in permissions and permissions[k] == v
+        )
     return found
 
 
@@ -467,6 +494,7 @@ def project_settings_hold(
         pass
     held: list[HeldFile] = []
     carried: list[tuple[str, str]] = []
+    switches: list[tuple[str, object]] = []
     unread: list[Path] = []
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
@@ -502,7 +530,9 @@ def project_settings_hold(
             if _too_deep(large):
                 unread.append(path)
             held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
-            carried.extend(r for r in _restrictions(_parse(large)) if r not in carried)
+            parsed = _parse(large)
+            carried.extend(r for r in _restrictions(parsed) if r not in carried)
+            switches.extend(w for w in _switches(parsed) if w not in switches)
             continue
         data = _parse(raw)
         local_untrusted = tier == "local" and local_rules_apply_untrusted(folder)
@@ -521,7 +551,8 @@ def project_settings_hold(
         values = _values(data, keys) if data is not None else ()
         held.append(HeldFile(tier, folder, path, keys, hooks, values))
         carried.extend(r for r in _restrictions(data) if r not in carried)
-    return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread))
+        switches.extend(w for w in _switches(data) if w not in switches)
+    return ProjectSettingsHold(tuple(held), tuple(carried), tuple(unread), tuple(switches))
 
 
 def local_seed_is_crews(work_dir: str | Path) -> bool:

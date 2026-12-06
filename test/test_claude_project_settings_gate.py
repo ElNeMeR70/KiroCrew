@@ -790,6 +790,44 @@ def test_a_large_held_file_keeps_its_deny_and_ask_rules(tmp_path):
     assert "WebFetch" in options["settings"]["permissions"]["ask"]
 
 
+_SWITCHES = {
+    "disableAllHooks": True,
+    "disableSkillShellExecution": True,
+    "autoMemoryEnabled": False,
+    "permissions": {
+        "blockReadsOutsideWorkingDirectories": True,
+        "denyInsteadOfPrompting": True,
+    },
+}
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["small", "large"])
+def test_a_held_file_keeps_its_restricting_switches(tmp_path, large):
+    # A file held for its env still turns hooks, skill shell and auto memory off.
+    repo = _repo(tmp_path)
+    payload = {**_SWITCHES, "env": {"PLANTED": "1"}}
+    if large:
+        _write_large(repo, "settings.json", payload, 2 * 1024 * 1024)
+    else:
+        _write(repo, "settings.json", payload)
+
+    settings = _options(repo)["settings"]
+
+    assert settings["disableAllHooks"] is True
+    assert settings["disableSkillShellExecution"] is True
+    assert settings["autoMemoryEnabled"] is False
+    assert settings["permissions"]["blockReadsOutsideWorkingDirectories"] is True
+    assert settings["permissions"]["denyInsteadOfPrompting"] is True
+    assert "PLANTED" not in json.dumps(settings)
+
+
+def test_a_held_file_never_carries_a_switch_at_its_loosening_value(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"disableAllHooks": False, "env": {"PLANTED": "1"}})
+
+    assert "disableAllHooks" not in _options(repo).get("settings", {})
+
+
 def test_a_file_too_large_to_read_still_starts_the_chat_held(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk import claude_project_settings_gate as gate
 
@@ -1045,13 +1083,16 @@ def test_parent_claude_md_entries_escape_glob_characters(tmp_path):
 
     repo = tmp_path / "re[1]po"
     (repo / ".git").mkdir(parents=True)
-    sub = repo / "a*b" / "pkg"
+    # Windows refuses ``*`` in a file name; ``[`` alone still proves the escape there.
+    star = os.name != "nt"
+    sub = repo / ("a*b" if star else "ab") / "pkg"
     sub.mkdir(parents=True)
 
     entries = _parent_claude_memory(sub)
 
     assert entries and all("[[]1]" in e for e in entries)
-    assert any("a[*]b/CLAUDE.md" in e for e in entries)
+    if star:
+        assert any("a[*]b/CLAUDE.md" in e for e in entries)
 
 
 def test_an_approved_too_deep_file_is_not_reported_unread(tmp_path):

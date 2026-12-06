@@ -695,10 +695,11 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       fetch('/api/security/safety-switches').then(j) as Promise<SafetySwitchesState>,
     setSafetySwitch: (key: SafetySwitchKey, enabled: boolean) =>
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
-    /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
+    /** The owner's per-folder choice for one tier: a folder agent's own hooks on
+     *  KAS, or the folder's own Claude settings files. A yes covers only that tier.
      *  Owner only; the handler is the record's only dashboard writer. */
-    setProjectHooksConsent: (folder: string, enabled: boolean) =>
-      put('/api/project-hooks/consent', { folder, enabled }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+    setProjectHooksConsent: (folder: string, enabled: boolean, tier: 'kas' | 'claude' = 'kas') =>
+      put('/api/project-hooks/consent', { folder, enabled, tier }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
     getProjectHooksConsent: (folder: string, tier: 'kas' | 'claude' = 'kas') =>

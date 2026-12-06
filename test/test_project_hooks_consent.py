@@ -745,6 +745,54 @@ async def test_writer_records_the_owner_choice(layout):
         _request(body={"folder": "relative", "enabled": True})
     )
     assert bad.status == 400
+    bad_tier = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True, "tier": "both"})
+    )
+    assert bad_tier.status == 400
+
+
+def _claude_settings(checkout: Path) -> str:
+    from kiro_crew.agent_sdk.claude_project_settings_gate import settings_file_digest
+
+    path = checkout / ".claude" / "settings.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"Stop": []}}), encoding="utf-8")
+    digest = settings_file_digest(path)
+    assert digest
+    return digest
+
+
+@pytest.mark.asyncio
+async def test_a_yes_on_one_tier_never_covers_the_other(layout):
+    # Each card names its tier: a KAS yes leaves the Claude file held, and the reverse.
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+    digest = _claude_settings(checkout)
+
+    async def put(tier: str, enabled: bool = True) -> None:
+        body = {"folder": str(checkout), "enabled": enabled, "tier": tier}
+        assert (await api_project_hooks_consent_put(_request(body=body))).status == 200
+
+    await put("claude")
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)
+    assert consent.hooks_enabled(checkout) == (False, consent.SOURCE_CREW)
+    await put("kas")
+    assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)  # kept
+
+    await put("kas", enabled=False)
+    await put("kas")
+    assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
+    assert not consent.claude_settings_consented(checkout, "settings.json", digest)
+
+
+def test_the_cli_allow_covers_both_tiers(layout):
+    _home, _user, checkout = layout
+    digest = _claude_settings(checkout)
+    consent.set_choice(checkout, True)
+    assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)
 
 
 def test_notice_command_rows_redact_before_they_cut():

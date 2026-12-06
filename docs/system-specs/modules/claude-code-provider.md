@@ -1374,7 +1374,7 @@ restrict at one value (`disableAllHooks: true`, `disableSkillShellExecution: tru
 `autoMemoryEnabled: false`, `permissions.blockReadsOutsideWorkingDirectories` /
 `denyInsteadOfPrompting: true`) and are held at any other, since a project value
 outranks the user's. A `settings.local.json` whose folder is outside any git repository,
-or whose `.claude` is a link, is applied by Claude Code without trust, so its `allow` and
+or whose `.claude` is a link (a Windows junction included), is applied by Claude Code without trust, so its `allow` and
 `additionalDirectories` are held there too (`local_rules_apply_untrusted`). The yes is
 bound to the sha256 of the held keys with their values, as canonical JSON
 (`claude_project_settings_gate.granting_digest`, read by `claude_settings_consented`).
@@ -1411,7 +1411,8 @@ is the user tier), as the work dir or as a root.
 
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'
-`permissions.deny` and `ask` rules in `settings`, and, when the `local` tier is out for
+`permissions.deny` and `ask` rules in `settings`, with any of the switches above set
+to its restricting value (`ProjectSettingsHold.switches`, the large-file path too), and, when the `local` tier is out for
 the root's file, carries Crew's own seed there too. The user tier always loads, and a
 folder with no such file, or one the owner approved, sends the envelope it sent before.
 Only a session that holds a file needs the session options for it, so an adapter below
@@ -1448,7 +1449,11 @@ status <folder>`, which lists every value and command, and `allow <folder>`. The
 `GET /api/project-hooks/consent?tier=claude`, whose `enabled` is false while a file of
 that folder is held. The KAS hooks row reads the default `tier=kas`, which answers for
 the folder agent's own hooks alone, so a folder with KAS hooks on and a held Claude
-file shows each card its own state.
+file shows each card its own state. Each card's Turn on sends its tier with the PUT
+(`{"tier": "claude"}`; `kas` when absent), and `set_choice` records only that tier's
+fingerprints: a Claude yes leaves the KAS hooks waiting (a placeholder fingerprint, so
+the legacy adopt-once path does not take it), a KAS yes covers no Claude file, and an
+off turns both off. `kirocrew project-settings allow` covers both.
 
 Runs outside the dashboard name the folder too. `spec_hooks._observer_turn_spec_hooks`
 puts one `claude.projectSettings[<folder>]` key per held folder in `TurnSpecHooks.lost`
