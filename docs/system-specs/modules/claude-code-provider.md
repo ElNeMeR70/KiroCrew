@@ -1392,7 +1392,8 @@ the parser's depth), the tier stays out and the session still starts: nothing in
 grants, and the notice row adds that its deny and ask rules do not apply in this session
 (`ProjectSettingsHold.restrictions_unread`); a file this user cannot open at all, a directory or another non-regular file is held
 without that, and a link loop is not held at all, as Claude Code cannot read any of them
-either. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
+either. A path whose existence probe fails (a link through a folder this user cannot
+enter) is held as unreadable, and the session still starts. `kirocrew project-settings allow` exits 1 naming a file no yes can cover. An `on` saved
 before the digests were recorded covers none of these files; kiro-cli's folder trust
 never counts.
 

@@ -22,7 +22,9 @@ local process that rewrites the file in between is not caught; re-read after
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -522,7 +524,18 @@ def project_settings_hold(
     loaded: list[tuple[str, dict[str, Any] | None]] = []
     for tier, folder, name in _candidates(Path(work_dir), local_is_crews=local_is_crews):
         path = folder / ".claude" / name
-        if not path.exists() and not path.is_symlink():
+        try:
+            if not path.exists() and not path.is_symlink():
+                continue
+            os.stat(path)
+        except FileNotFoundError:
+            pass  # a dangling link: the read below finds nothing
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                continue  # a link loop, as below
+            # A link through a folder this user cannot enter: Claude Code (the same
+            # user) cannot read it either, so it is held and nothing is lost.
+            held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
             continue
         if _link_loop(path):
             # Nothing can read a link loop, so it neither grants nor restricts.

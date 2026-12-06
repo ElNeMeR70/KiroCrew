@@ -657,6 +657,28 @@ def test_a_root_hold_keeps_the_work_dir_s_own_local_rules(tmp_path):
     assert ("deny", "Read(./sub-secret)") in hold.restrictions
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder the test user cannot enter (POSIX, not root)",
+)
+def test_a_link_through_a_folder_nobody_can_enter_is_held_and_the_chat_starts(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "settings.json").write_text(json.dumps({"env": {}}), encoding="utf-8")
+    (repo / ".claude" / "settings.json").symlink_to(locked / "settings.json")
+    locked.chmod(0)
+    try:
+        hold = project_settings_hold(repo, local_is_crews=True)
+        options = _options(repo)
+    finally:
+        locked.chmod(0o700)
+
+    assert hold.tiers == ("project",)
+    assert options["settingSources"] == ["user", "local"]
+
+
 def test_the_row_cuts_a_long_key_or_event_name(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     long = "k" * 50_000
