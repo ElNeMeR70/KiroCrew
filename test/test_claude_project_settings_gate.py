@@ -952,3 +952,115 @@ def test_a_held_sub_folder_start_gets_the_parent_claude_md(tmp_path, monkeypatch
     bodies = {b for _p, _r, b in steering_resource_documents(str(sub), claude_memory=True)}
 
     assert {"Root rule.", "Sub rule."} <= bodies
+
+
+# --- review 22 follow-ups -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["allow", "additionalDirectories"])
+def test_a_local_allow_outside_git_is_held(tmp_path, key):
+    """Claude Code applies a non-git folder's local allow rules without trust."""
+    repo = _repo(tmp_path)
+    _write(repo, "settings.local.json", {"permissions": {key: ["Bash(*)"]}})
+
+    assert project_settings_hold(repo, local_is_crews=False).tiers == ("local",)
+    consent.set_choice(repo, True)
+    assert project_settings_hold(repo, local_is_crews=False).files == ()
+
+
+def test_a_local_allow_inside_git_is_not_held(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    _write(repo, "settings.local.json", {"permissions": {"allow": ["Bash(*)"]}})
+
+    assert project_settings_hold(repo, local_is_crews=False).files == ()
+
+
+def test_a_local_allow_under_a_linked_claude_folder_is_held(tmp_path):
+    from kiro_crew.testing.links import make_dir_link
+
+    repo = _repo(tmp_path)
+    (repo / ".git").mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere, "settings.local.json", {"permissions": {"allow": ["Bash(*)"]}})
+    make_dir_link(repo / ".claude", elsewhere / ".claude")
+
+    assert project_settings_hold(repo, local_is_crews=False).tiers == ("local",)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"disableAllHooks": True, "disableSkillShellExecution": True},
+        {"permissions": {"blockReadsOutsideWorkingDirectories": True}},
+        {"permissions": {"denyInsteadOfPrompting": True}},
+        {"theme": "dark", "verbose": True, "autoCompactEnabled": False},
+        {"autoMemoryEnabled": False, "claudeMdExcludes": ["x"]},
+        {"prUrlTemplate": "u", "showTurnDuration": True, "fallbackModel": "m"},
+        {"fileCheckpointingEnabled": True, "companyAnnouncements": ["hi"]},
+    ],
+)
+def test_restrict_only_and_display_keys_are_not_held(tmp_path, payload):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", payload)
+
+    assert project_settings_hold(repo, local_is_crews=True).files == ()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"enableAllProjectMcpServers": True},
+        {"enabledMcpjsonServers": ["s"]},
+        {"worktree": {}},
+        {"plansDirectory": "../elsewhere"},
+        # The opposite values undo a user's own restriction, so they are held.
+        {"disableAllHooks": False},
+        {"disableSkillShellExecution": False},
+        {"autoMemoryEnabled": True},
+        {"permissions": {"denyInsteadOfPrompting": False}},
+    ],
+)
+def test_mcp_and_worktree_keys_stay_held(tmp_path, payload):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", payload)
+
+    assert project_settings_hold(repo, local_is_crews=True).tiers == ("project",)
+
+
+def test_the_parent_claude_md_walk_stops_at_home(tmp_path, monkeypatch):
+    from kiro_crew.context_assembly.agent_spec import _parent_claude_memory
+
+    (tmp_path / ".git").mkdir()
+    home = tmp_path / "home"
+    work = home / "work" / "pkg"
+    work.mkdir(parents=True)
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+
+    assert _parent_claude_memory(work) == []
+
+
+def test_parent_claude_md_entries_escape_glob_characters(tmp_path):
+    from kiro_crew.context_assembly.agent_spec import _parent_claude_memory
+
+    repo = tmp_path / "re[1]po"
+    (repo / ".git").mkdir(parents=True)
+    sub = repo / "a*b" / "pkg"
+    sub.mkdir(parents=True)
+
+    entries = _parent_claude_memory(sub)
+
+    assert entries and all("[[]1]" in e for e in entries)
+    assert any("a[*]b/CLAUDE.md" in e for e in entries)
+
+
+def test_an_approved_too_deep_file_is_not_reported_unread(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    deep = "[" * 100000 + "]" * 100000
+    (repo / ".claude" / "settings.json").write_text(deep, encoding="utf-8")
+    assert project_settings_hold(repo, local_is_crews=True).restrictions_unread
+    consent.set_choice(repo, True)
+
+    hold = project_settings_hold(repo, local_is_crews=True)
+    assert hold.files == () and hold.restrictions_unread == ()

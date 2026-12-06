@@ -1369,7 +1369,13 @@ something loads only after the owner's `on` for that folder, the same switch a K
 folder agent's own hooks use (`project_hooks_consent`). Inert keys
 (`claude_project_settings_gate._INERT_KEYS`: `$schema`, `model`, `outputStyle` and the
 like, and `permissions` apart from `defaultMode`) need no yes, so a file with only
-those loads as before; any other key, an unknown one included, is held. The yes is
+those loads as before; any other key, an unknown one included, is held. A few keys only
+restrict at one value (`disableAllHooks: true`, `disableSkillShellExecution: true`,
+`autoMemoryEnabled: false`, `permissions.blockReadsOutsideWorkingDirectories` /
+`denyInsteadOfPrompting: true`) and are held at any other, since a project value
+outranks the user's. A `settings.local.json` whose folder is outside any git repository,
+or whose `.claude` is a link, is applied by Claude Code without trust, so its `allow` and
+`additionalDirectories` are held there too (`local_rules_apply_untrusted`). The yes is
 bound to the sha256 of the held keys with their values, as canonical JSON
 (`claude_project_settings_gate.granting_digest`, read by `claude_settings_consented`).
 A change to one of those keys asks again; reformatting, `$schema` or a new deny or ask
@@ -1426,7 +1432,8 @@ grant, so Crew's steering load carries `CLAUDE.md` and `.claude/CLAUDE.md` inste
 (`context_assembly.agent_spec.crew_loads_claude_memory`, `_CLAUDE_MEMORY_RESOURCES`),
 through the same admission gate as `AGENTS.md`, on every Claude session whose envelope
 left the source out, plus the same two files in each folder above the work dir up to its
-repository root (`_parent_claude_memory`; none outside a repository, none above the root).
+repository root (`_parent_claude_memory`; none outside a repository, none above the root,
+never at or above home; folder names are glob-escaped).
 Their `@` imports are not expanded, and `.claude/rules` is not
 carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code
 loads them only through the `project` source (an `--add-dir` directory's too), and

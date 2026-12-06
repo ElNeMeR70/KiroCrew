@@ -173,18 +173,24 @@ def _parent_claude_memory(project_root: Path | None) -> list[str]:
     """
     if project_root is None:
         return []
+    import glob
+
     try:
         start = project_root.resolve()
         home = Path.home().resolve()
         parents = list(start.parents)
+        # Never at or above home: its .claude is the user tier, already loaded.
+        if home in parents:
+            parents = parents[: parents.index(home)]
         root = next((p for p in parents if (p / ".git").exists()), None)
     except (OSError, RuntimeError):
         return []
-    if root is None or (start / ".git").exists() or root == home:
+    if root is None or (start / ".git").exists():
         return []
     entries: list[str] = []
     for folder in parents[: parents.index(root) + 1]:
-        entries += [f"file://{(folder / name).as_posix()}" for name in _CLAUDE_MEMORY_NAMES]
+        anchor = glob.escape(folder.as_posix())
+        entries += [f"file://{anchor}/{name}" for name in _CLAUDE_MEMORY_NAMES]
     return entries
 
 

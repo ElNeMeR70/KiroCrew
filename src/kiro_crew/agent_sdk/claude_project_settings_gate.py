@@ -62,8 +62,31 @@ _INERT_KEYS = frozenset(
         "effortLevel",
         "spinnerTipsEnabled",
         "disabledMcpjsonServers",
+        "theme",
+        "verbose",
+        "autoCompactEnabled",
+        "claudeMdExcludes",
+        "prUrlTemplate",
+        "showTurnDuration",
+        "fallbackModel",
+        "fileCheckpointingEnabled",
+        "companyAnnouncements",
     }
 )
+#: Keys that only restrict at one value and could undo the user's own restriction at
+#: another: inert only at that value. A project ``false`` here outranks a user ``true``.
+_INERT_AT_VALUE: dict[str, object] = {
+    "disableAllHooks": True,
+    "disableSkillShellExecution": True,
+    "autoMemoryEnabled": False,
+}
+_INERT_PERMISSION_AT_VALUE: dict[str, object] = {
+    "blockReadsOutsideWorkingDirectories": True,
+    "denyInsteadOfPrompting": True,
+}
+#: ``permissions`` keys Claude Code applies from a local file without trust when its
+#: folder is outside any git repository or its ``.claude`` is a link.
+_LOCAL_UNTRUSTED_GRANTS = frozenset({"allow", "additionalDirectories"})
 #: ``permissions`` keys that need no yes: ``deny`` and ``ask`` only restrict, and
 #: ``allow`` / ``additionalDirectories`` from a folder's settings files are not used
 #: by Claude Code in an SDK session until the folder is trusted, which Crew never
@@ -114,8 +137,8 @@ class ProjectSettingsHold:
     files: tuple[HeldFile, ...] = ()
     #: ``(kind, rule)``: the held files' ``permissions.deny`` and ``ask`` rules.
     restrictions: tuple[tuple[str, str], ...] = ()
-    #: Held files whose deny and ask rules could not be read safely. Leaving their
-    #: tier out could drop a restriction, so such a session does not start.
+    #: Held files whose deny and ask rules could not be read safely. Their tier stays
+    #: out and the session starts; the notice says those rules do not apply.
     restrictions_unread: tuple[Path, ...] = ()
 
     @property
@@ -156,13 +179,50 @@ def _readable(path: Path) -> bool:
     return os.access(path, os.R_OK)
 
 
-def _granting_keys(data: dict[str, Any]) -> tuple[str, ...]:
-    """The keys of *data* that run or grant something, or ``()`` for a file that needs no yes."""
-    keys = [str(k) for k in data if k not in _INERT_KEYS]
+def _granting_keys(data: dict[str, Any], *, local_untrusted: bool = False) -> tuple[str, ...]:
+    """The keys of *data* that run or grant something, or ``()`` for a file that needs no yes.
+
+    *local_untrusted*: the file is a ``settings.local.json`` whose rules Claude Code
+    applies without trust (:func:`local_rules_apply_untrusted`), so its ``allow`` and
+    ``additionalDirectories`` grant too.
+    """
+    keys = [
+        str(k)
+        for k, v in data.items()
+        if k not in _INERT_KEYS and not (k in _INERT_AT_VALUE and v == _INERT_AT_VALUE[k])
+    ]
     permissions = data.get("permissions")
     if isinstance(permissions, dict):
-        keys.extend(f"permissions.{k}" for k in permissions if k not in _INERT_PERMISSION_KEYS)
+        keys.extend(
+            f"permissions.{k}"
+            for k, v in permissions.items()
+            if not (
+                (
+                    k in _INERT_PERMISSION_KEYS
+                    and not (local_untrusted and k in _LOCAL_UNTRUSTED_GRANTS)
+                )
+                or (k in _INERT_PERMISSION_AT_VALUE and v == _INERT_PERMISSION_AT_VALUE[k])
+            )
+        )
     return tuple(keys)
+
+
+def local_rules_apply_untrusted(folder: Path) -> bool:
+    """Whether Claude Code applies *folder*'s ``settings.local.json`` rules without trust.
+
+    True outside any git repository, or when the folder's ``.claude`` is a link: Claude
+    Code holds a local file's allow rules only when git says it is tracked, and it
+    treats a linked ``.claude`` as repository-supplied only after a trust step an SDK
+    session never shows (Claude Code's permissions docs, "When your local settings file
+    needs trust").
+    """
+    try:
+        if (folder / ".claude").is_symlink():
+            return True
+        start = folder.resolve()
+        return not any((p / ".git").exists() for p in (start, *start.parents))
+    except (OSError, RuntimeError):
+        return True
 
 
 def _hook_commands(data: dict[str, Any]) -> tuple[tuple[str, str], ...]:
@@ -209,7 +269,7 @@ def _restrictions(data: dict[str, Any] | None) -> list[tuple[str, str]]:
     return found
 
 
-def granting_digest(raw: bytes) -> str:
+def granting_digest(raw: bytes, *, local_untrusted: bool = False) -> str:
     """sha256 of what a settings file grants or runs: what an owner's yes is bound to.
 
     Only the keys :func:`_granting_keys` names, with their values, as canonical JSON,
@@ -225,7 +285,7 @@ def granting_digest(raw: bytes) -> str:
         return hashlib.sha256(b"raw\0" + raw).hexdigest()
     permissions = data.get("permissions")
     granted: dict[str, Any] = {}
-    for key in _granting_keys(data):
+    for key in _granting_keys(data, local_untrusted=local_untrusted):
         if key.startswith("permissions.") and isinstance(permissions, dict):
             granted[key] = permissions.get(key.split(".", 1)[1])
         else:
@@ -324,7 +384,14 @@ def settings_file_digest(path: Path) -> str | None:
     if links_to_sensitive(path):
         return None
     raw = read_claude_settings_bytes(path, follow_links=True)
-    return granting_digest(raw) if raw is not None else oversized_digest(path)
+    if raw is None:
+        return oversized_digest(path)
+    return granting_digest(raw, local_untrusted=_local_untrusted_file(path))
+
+
+def _local_untrusted_file(path: Path) -> bool:
+    """:func:`local_rules_apply_untrusted` for a ``settings.local.json`` at *path*."""
+    return path.name == "settings.local.json" and local_rules_apply_untrusted(path.parent.parent)
 
 
 def _too_large(path: Path) -> bool:
@@ -437,12 +504,19 @@ def project_settings_hold(
             held.append(HeldFile(tier, folder, path, (UNREADABLE,)))
             carried.extend(r for r in _restrictions(_parse(large)) if r not in carried)
             continue
+        data = _parse(raw)
+        local_untrusted = tier == "local" and local_rules_apply_untrusted(folder)
+        keys = (
+            _granting_keys(data, local_untrusted=local_untrusted)
+            if data is not None
+            else (UNREADABLE,)
+        )
+        if not keys or _consented(
+            folder, name, granting_digest(raw, local_untrusted=local_untrusted)
+        ):
+            continue
         if _too_deep(raw):
             unread.append(path)
-        data = _parse(raw)
-        keys = _granting_keys(data) if data is not None else (UNREADABLE,)
-        if not keys or _consented(folder, name, granting_digest(raw)):
-            continue
         hooks = _hook_commands(data) if data is not None else ()
         values = _values(data, keys) if data is not None else ()
         held.append(HeldFile(tier, folder, path, keys, hooks, values))
