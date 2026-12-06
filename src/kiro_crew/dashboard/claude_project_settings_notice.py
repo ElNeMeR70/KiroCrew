@@ -54,6 +54,15 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     )
 
 
+def cannot_show_text(folder: str) -> str:
+    """The row's English when a held file's content cannot be shown: no Turn on here."""
+    return (
+        " This row cannot show what that file sets, so it cannot be turned on here. "
+        f"Read the file yourself, then turn it on with: kirocrew project-settings "
+        f"allow {folder}"
+    )
+
+
 def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
     """For each folder a held file belongs to: its paths, keys and command rows."""
     by_folder: dict[str, dict[str, Any]] = {}
@@ -117,7 +126,12 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     *again* shows a row this chat already showed once more, for a refused start whose
     text points at it.
     """
-    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        SENSITIVE,
+        TOO_LARGE,
+        UNREADABLE,
+        folder_hold,
+    )
     from kiro_crew.dashboard.chat_runner import (
         _PROJECT_HOOK_ROWS,
         PROJECT_HOOKS_NOTICE_OFF,
@@ -127,7 +141,9 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     from kiro_crew.dashboard.chat_utils import SPEC_HOOKS_NOTICE_KIND
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
     from kiro_crew.dashboard.state import append_and_surface
-    from kiro_crew.project_hooks_consent import folder_key
+    from kiro_crew.project_hooks_consent import claude_settings_prints, folder_key
+
+    _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
 
     try:
         if not isinstance(work_dir, str) or not work_dir:
@@ -148,12 +164,26 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
                 entry["paths"], entry["keys"], on=False, unread=entry["unread"]
             )
         )
-        if not _session_notice_is_new(slot, text, key) and not again:
+        try:
+            # What a Turn on from this row may cover: the digests of the files as
+            # shown. A file that changes after this shows a new row.
+            # shortcut: read just after the hold, not in the same read; a rewrite
+            # between the two is refused at the click only if it lands after this.
+            prints = await asyncio.to_thread(claude_settings_prints, key)
+        except Exception:  # noqa: BLE001 - a notice must never fail a turn
+            logger.debug("could not take the Claude settings digests", exc_info=True)
             continue
-        if len(entry["rows"]) > _PROJECT_HOOK_ROWS:
+        if not _session_notice_is_new(slot, text, key, *sorted(prints.items())) and not again:
+            continue
+        more = ""
+        if any(k in _UNSHOWABLE for k in entry["keys"]):
+            # A file whose content this row cannot show is never turned on from it.
+            more = cannot_show_text(key)
+        elif len(entry["rows"]) > _PROJECT_HOOK_ROWS:
             # The owner could not read every row before a click, so the row offers
             # no Turn on and names the command that lists them all.
             more = too_many_rows_text(key, len(entry["rows"]), _PROJECT_HOOK_ROWS)
+        if more:
             append_and_surface(
                 state, slot, "notice", _redact_display_text(text + more), "msg msg-info"
             )
@@ -172,6 +202,8 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
                 # The card reads back this tier's state, not a KAS agent's hooks.
                 "project_hooks_tier": "claude",
                 "project_hooks_commands": _project_hook_rows(tuple(entry["rows"])),
+                # Sent back with Turn on: the gateway refuses it once these differ.
+                "project_hooks_claude_prints": prints,
                 "project_hooks_saved_text": _redact_display_text(
                     claude_project_settings_text(entry["paths"], entry["keys"], on=True)
                 ),

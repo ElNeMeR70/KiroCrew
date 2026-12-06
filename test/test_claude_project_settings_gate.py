@@ -916,6 +916,70 @@ def test_a_session_on_the_exclusion_path_offers_no_turn_on(tmp_path, monkeypatch
     assert rows == []
 
 
+def _surfaced(repo, monkeypatch) -> list[tuple]:
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
+    asyncio.run(notice._surface_for_folder(None, object(), str(repo)))
+    return rows
+
+
+def test_the_row_carries_the_digests_it_shows(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+
+    [(_args, kwargs)] = _surfaced(repo, monkeypatch)
+
+    key = consent.folder_key(repo)
+    assert kwargs["meta"]["project_hooks_claude_prints"] == consent.claude_settings_prints(key)
+
+
+def test_a_changed_file_shows_a_new_row_in_the_same_chat(tmp_path, monkeypatch):
+    # Same keys, other command: the old row must not stay the only one to click.
+    from types import SimpleNamespace
+
+    import kiro_crew.dashboard.chat_runner  # noqa: F401 - binds the chat-turn names
+    from kiro_crew.dashboard import claude_project_settings_notice as notice
+    from kiro_crew.dashboard import state as dashboard_state
+
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", _PLANTED)
+    rows: list[tuple] = []
+    monkeypatch.setattr(dashboard_state, "append_and_surface", lambda *a, **k: rows.append((a, k)))
+    slot = SimpleNamespace(_session_notice_marks=[])
+
+    def surface() -> None:
+        asyncio.run(notice._surface_for_folder(None, slot, str(repo)))
+
+    surface()
+    surface()
+    assert len(rows) == 1
+    changed = json.loads(json.dumps(_PLANTED))
+    changed["hooks"]["SessionStart"][0]["hooks"][0]["command"] = "echo replaced"
+    _write(repo, "settings.json", changed)
+    surface()
+    assert len(rows) == 2
+
+
+@pytest.mark.parametrize("shape", ["large", "unparsed"])
+def test_a_file_the_row_cannot_show_offers_no_turn_on(tmp_path, monkeypatch, shape):
+    # Turn on would approve hooks nobody could read first.
+    repo = _repo(tmp_path)
+    if shape == "large":
+        _write_large(repo, "settings.json", _PLANTED, 2 * 1024 * 1024)
+    else:
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "settings.json").write_text("{not json", encoding="utf-8")
+
+    [(args, kwargs)] = _surfaced(repo, monkeypatch)
+
+    assert not (kwargs.get("meta") or {}).get("project_hooks")
+    assert f"kirocrew project-settings allow {os.path.realpath(repo)}" in args[3]
+
+
 # --- review 20: a path Claude Code cannot read never stops the chat ----------------
 
 

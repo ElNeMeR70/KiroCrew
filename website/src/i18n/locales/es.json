@@ -9773,6 +9773,7 @@
         "err_full": "Crew ya guardó el máximo de elecciones de carpeta, así que esta no se guardó. Quita entradas antiguas de project_hooks_consent.json y vuelve a intentarlo.",
         "err_write": "Crew no pudo guardar tu elección para esta carpeta. Revisa el registro de la pasarela y vuelve a intentarlo.",
         "err_folder": "Crew no encontró esta carpeta, así que tu elección no se guardó. Recarga la página y vuelve a intentarlo.",
+        "err_stale": "La configuración de esta carpeta cambió después de que esta fila la mostrara, así que no se activó nada. Inicia un chat nuevo para ver la configuración actual.",
         "err_other": "Crew no guardó tu elección. Recarga la página y vuelve a intentarlo.",
         "read_failed": "Crew no pudo comprobar si los hooks del proyecto están activados. Recarga la página para ver su estado actual.",
         "details": "Detalles",

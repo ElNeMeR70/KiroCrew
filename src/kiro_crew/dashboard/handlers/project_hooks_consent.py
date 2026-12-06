@@ -4,7 +4,8 @@
 records, for the card's own tier, whether a KAS session in *folder* runs a folder
 agent's own ``hooks`` (``kas``, the default) or a Claude session loads the folder's
 own ``.claude`` settings files (``claude``) (``kiro_crew.project_hooks_consent``).
-A yes on one tier never covers the other's files. ``GET /api/project-hooks/consent?folder=``
+A yes on one tier never covers the other's files. A Claude turn-on also sends
+``"prints"``, the digests its row showed, and is refused (409) once the files differ. ``GET /api/project-hooks/consent?folder=``
 reads one folder's current state back, read-only. Both are OWNER-gated, the same
 gate the other consent records use: a Slack-allow-listed non-owner authenticates
 with ``app == ""`` too, and the owner predicate refuses them. Every change is
@@ -17,6 +18,7 @@ not proof that a human clicked.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 from typing import TypeGuard
@@ -34,6 +36,7 @@ _CODE_INVALID_JSON = "invalid_json"
 _CODE_INVALID_BODY = "project_hooks_consent_invalid_body"
 _CODE_WRITE_FAILED = "project_hooks_consent_write_failed"
 _CODE_STORE_FULL = "project_hooks_consent_store_full"
+_CODE_STALE = "project_hooks_consent_stale"
 
 #: The longest folder path accepted, so a request cannot grow the record unbounded.
 _MAX_FOLDER_CHARS = 4096
@@ -62,6 +65,18 @@ def _folder_param_ok(folder: object) -> TypeGuard[str]:
         and bool(folder)
         and len(folder) <= _MAX_FOLDER_CHARS
         and os.path.isabs(folder)
+    )
+
+
+def _prints_ok(prints: object) -> TypeGuard[dict[str, str]]:
+    """A ``prints`` body field: ``{settings file name: digest}``, as the row's meta has it."""
+    return (
+        isinstance(prints, dict)
+        and len(prints) <= len(project_hooks_consent.CLAUDE_SETTINGS_FILES)
+        and all(
+            k in project_hooks_consent.CLAUDE_SETTINGS_FILES and isinstance(v, str) and len(v) <= 64
+            for k, v in prints.items()
+        )
     )
 
 
@@ -153,16 +168,36 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
     folder = body.get("folder") if isinstance(body, dict) else None
     enabled = body.get("enabled") if isinstance(body, dict) else None
     tier = body.get("tier", "kas") if isinstance(body, dict) else None
-    if not isinstance(enabled, bool) or not _folder_param_ok(folder) or tier not in _TIERS:
+    shown = body.get("prints") if isinstance(body, dict) else None
+    # A Claude Turn on names the digests its row showed; it covers only those bytes.
+    needs_prints = tier == "claude" and enabled is True
+    if (
+        not isinstance(enabled, bool)
+        or not _folder_param_ok(folder)
+        or not isinstance(tier, str)
+        or tier not in _TIERS
+        or (needs_prints and not _prints_ok(shown))
+    ):
         return web.json_response(
             {
-                "error": "folder must be an absolute path, enabled a boolean and tier kas or claude",
+                "error": "folder must be an absolute path, enabled a boolean, tier kas or "
+                "claude, and a Claude turn-on must name the prints its row showed",
                 "code": _CODE_INVALID_BODY,
             },
             status=400,
         )
     try:
-        key = await asyncio.to_thread(project_hooks_consent.set_choice, folder, enabled, tier)
+        key = await asyncio.to_thread(
+            functools.partial(
+                project_hooks_consent.set_choice,
+                folder,
+                enabled,
+                tier,
+                shown_claude_prints=shown if needs_prints else None,
+            )
+        )
+    except project_hooks_consent.ChoiceStale as exc:
+        return web.json_response({"error": str(exc), "code": _CODE_STALE}, status=409)
     except ValueError:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400

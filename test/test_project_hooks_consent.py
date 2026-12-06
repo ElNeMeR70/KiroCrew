@@ -321,9 +321,10 @@ def test_an_empty_record_reads_as_no_choice(layout):
     assert consent.crew_choice(checkout) == consent.ON
 
 
-def test_a_failed_first_save_leaves_no_record_behind(layout, monkeypatch):
-    # The record did not exist; a full disk on the first save must not leave an
-    # empty file that _load reads as damaged forever.
+def test_a_failed_first_save_leaves_no_choice_behind(layout, monkeypatch):
+    # The record did not exist; a full disk on the first save must not leave a
+    # file that _load reads as damaged forever. The lock may leave it empty, which
+    # reads as no choice.
     import errno
 
     _home, _user, checkout = layout
@@ -338,7 +339,7 @@ def test_a_failed_first_save_leaves_no_record_behind(layout, monkeypatch):
         mp.setattr(consent.os, "posix_fallocate", full, raising=False)
         with pytest.raises(OSError):
             consent.set_choice(checkout, True)
-    assert not path.exists()
+    assert not path.exists() or path.read_bytes() == b""
     assert consent.crew_choice(checkout) is None
     consent.set_choice(checkout, True)
     assert consent.crew_choice(checkout) == consent.ON
@@ -806,11 +807,13 @@ async def test_a_yes_on_one_tier_never_covers_the_other(layout):
 
     async def put(tier: str, enabled: bool = True) -> None:
         body = {"folder": str(checkout), "enabled": enabled, "tier": tier}
+        if tier == "claude":
+            body["prints"] = {"settings.json": digest}
         assert (await api_project_hooks_consent_put(_request(body=body))).status == 200
 
     await put("claude")
     assert consent.claude_settings_consented(checkout, "settings.json", digest)
-    assert consent.hooks_enabled(checkout) == (False, consent.SOURCE_CREW)
+    assert consent.hooks_enabled(checkout) == (False, "")  # still nobody's yes for KAS
     await put("kas")
     assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
     assert consent.claude_settings_consented(checkout, "settings.json", digest)  # kept
@@ -819,6 +822,43 @@ async def test_a_yes_on_one_tier_never_covers_the_other(layout):
     await put("kas")
     assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_CREW)
     assert not consent.claude_settings_consented(checkout, "settings.json", digest)
+
+
+def test_a_claude_yes_keeps_the_kas_choice_it_found(layout):
+    # No Crew choice: kiro-cli's trust still decides KAS. An earlier KAS off stays off.
+    home, _user, checkout = layout
+    digest = _claude_settings(checkout)
+    _kiro_cli_trust(home, checkout, "workspaceTrusted: true\n")
+    consent.set_choice(checkout, True, "claude")
+    assert consent.hooks_enabled(checkout) == (True, consent.SOURCE_KIRO_CLI)
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)
+
+    consent.set_choice(checkout, False, "kas")
+    consent.set_choice(checkout, True, "claude")
+    assert consent.hooks_enabled(checkout) == (False, consent.SOURCE_CREW)
+    assert consent.claude_settings_consented(checkout, "settings.json", digest)
+
+
+@pytest.mark.asyncio
+async def test_a_claude_yes_covers_only_the_settings_its_row_showed(layout):
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+    shown = _claude_settings(checkout)
+    path = checkout / ".claude" / "settings.json"
+    path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": []}]}}), encoding="utf-8")
+
+    async def put(body: dict) -> int:
+        full = {"folder": str(checkout), "enabled": True, "tier": "claude", **body}
+        return (await api_project_hooks_consent_put(_request(body=full))).status
+
+    assert await put({"prints": {"settings.json": shown}}) == 409
+    assert consent.crew_choice(checkout) is None
+    assert await put({}) == 400  # a Claude yes must name what it was shown
+    assert await put({"tier": []}) == 400
+    assert (
+        await put({"prints": consent.claude_settings_prints(consent.folder_key(checkout))}) == 200
+    )
 
 
 def test_the_cli_allow_covers_both_tiers(layout):

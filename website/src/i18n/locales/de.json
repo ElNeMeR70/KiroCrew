@@ -9592,6 +9592,7 @@
         "err_full": "Crew hat die höchste Zahl an Ordnerentscheidungen gespeichert, daher wurde diese nicht gespeichert. Entferne alte Einträge aus project_hooks_consent.json und versuche es erneut.",
         "err_write": "Crew konnte deine Entscheidung für diesen Ordner nicht speichern. Prüfe das Gateway-Protokoll und versuche es erneut.",
         "err_folder": "Crew konnte diesen Ordner nicht finden, daher wurde deine Entscheidung nicht gespeichert. Lade die Seite neu und versuche es erneut.",
+        "err_stale": "Die Einstellungen dieses Ordners haben sich geändert, nachdem diese Zeile sie angezeigt hat, daher wurde nichts eingeschaltet. Starte einen neuen Chat, um die aktuellen Einstellungen zu sehen.",
         "err_other": "Crew hat deine Entscheidung nicht gespeichert. Lade die Seite neu und versuche es erneut.",
         "read_failed": "Crew konnte nicht prüfen, ob Projekt-Hooks an sind. Lade die Seite neu, um den aktuellen Stand zu sehen.",
         "details": "Details",

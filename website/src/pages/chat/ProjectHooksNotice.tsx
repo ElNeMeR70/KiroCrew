@@ -8,7 +8,12 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
-import { projectHookCommands, projectHooksTier, type ProjectHooksMeta } from './projectHooksNoticeMatch'
+import {
+  projectHookCommands,
+  projectHooksClaudePrints,
+  projectHooksTier,
+  type ProjectHooksMeta,
+} from './projectHooksNoticeMatch'
 
 /** One plain sentence per refusal of `PUT /api/project-hooks/consent`, by its code. */
 function refusalSentence(err: unknown): string {
@@ -21,6 +26,8 @@ function refusalSentence(err: unknown): string {
       return i18nT('pages.chat.projectHooksNotice.err_write')
     case 'project_hooks_consent_invalid_body':
       return i18nT('pages.chat.projectHooksNotice.err_folder')
+    case 'project_hooks_consent_stale':
+      return i18nT('pages.chat.projectHooksNotice.err_stale')
     default:
       return i18nT('pages.chat.projectHooksNotice.err_other')
   }
@@ -83,7 +90,9 @@ export default memo(function ProjectHooksNotice({
     setState('saving')
     setError(null)
     try {
-      await api.setProjectHooksConsent(folder, enable, tier)
+      await (tier === 'claude' && enable
+        ? api.setProjectHooksConsent(folder, enable, tier, projectHooksClaudePrints(meta))
+        : api.setProjectHooksConsent(folder, enable, tier))
       setIsOn(enable)
       setState('saved')
       void readBack()

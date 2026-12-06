@@ -10,6 +10,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+import { ApiError } from '../api/apiError'
 import ProjectHooksNotice from '../pages/chat/ProjectHooksNotice'
 import { isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import type { ChatMessage } from '../types'
@@ -108,10 +109,31 @@ describe('ProjectHooksNotice', () => {
     getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
     setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
     const claudeRow = row('off')
+    const meta = claudeRow.meta as Record<string, unknown>
+    meta.project_hooks_tier = 'claude'
+    meta.project_hooks_claude_prints = { 'settings.json': 'a'.repeat(64) }
+    render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    // The yes names the digests the row showed, so a changed file is refused.
+    await waitFor(() =>
+      expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'claude', {
+        'settings.json': 'a'.repeat(64),
+      }),
+    )
+  })
+
+  it('says the settings changed when the gateway refuses a stale Turn on', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'changed', JSON.stringify({ error: 'changed', code: 'project_hooks_consent_stale' }))
+    })
+    const claudeRow = row('off')
     ;(claudeRow.meta as Record<string, unknown>).project_hooks_tier = 'claude'
     render(<ProjectHooksNotice message={claudeRow} askAgent={false} />)
     fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
-    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'claude'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('changed after this row'),
+    )
   })
 
   it('says the new state next to Saved after a successful Turn on', async () => {

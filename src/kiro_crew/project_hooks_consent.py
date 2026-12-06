@@ -68,9 +68,9 @@ def _store_lock() -> Iterator[None]:
     lock alone would let one write back a stale copy over the other's change (a
     revocation included). The lock is taken on the record itself, which keeps its
     inode (:func:`_write`), so no new file sits beside it. A missing record is
-    created as ``{}`` first, which reads as no choice, like a missing one. Raises
-    ``OSError`` when the lock cannot be taken; callers already treat that as a
-    failed write.
+    created empty, which reads as no choice, like a missing one; nothing is written
+    to it outside the lock. Raises ``OSError`` when the lock cannot be taken;
+    callers already treat that as a failed write.
     """
     import stat
 
@@ -78,21 +78,9 @@ def _store_lock() -> Iterator[None]:
 
     with _LOCK:
         path = project_hooks_consent_path()
-        flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-        try:
-            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            fd = os.open(path, flags)
-        else:
-            try:
-                _overwrite(fd, b"{}")
-            except BaseException:
-                # Absent again, as before this call (closed first for Windows).
-                os.close(fd)
-                with contextlib.suppress(OSError):
-                    os.unlink(path)
-                raise
+        fd = os.open(path, flags, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -118,6 +106,10 @@ class StoreUnreadable(OSError):
 
 class StoreFull(Exception):
     """A new folder's choice was refused: the record is at :data:`_MAX_FOLDERS`."""
+
+
+class ChoiceStale(Exception):
+    """A Turn on was refused: the folder's Claude settings changed since its row showed them."""
 
 
 def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
@@ -158,7 +150,7 @@ def _load() -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise StoreUnreadable(f"project-hooks consent store cannot be read: {exc}") from exc
     if not text:
-        # :func:`_store_lock` creates the record empty, then writes ``{}``.
+        # :func:`_store_lock` creates a missing record empty.
         return {}
     try:
         doc = json.loads(text)
@@ -295,6 +287,9 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
                 logger.warning("could not read the folder's hooks; project hooks stay off")
                 return STALE
             stored = doc.get("hook_fingerprints", {}).get(key)
+            if stored == _KAS_UNSET:
+                # An ``on`` given to the Claude tier alone: no Crew choice for KAS.
+                return None
     except StoreUnreadable:
         logger.warning("project-hooks consent store is unreadable; project hooks stay off")
         return UNREADABLE
@@ -312,7 +307,9 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
 def crew_choice(folder: str | os.PathLike[str] | None) -> str | None:
     """The owner's own choice for *folder*: ``"on"``, ``"off"``, ``None`` (no choice),
     :data:`UNREADABLE` when the record exists but cannot be read, or :data:`STALE`
-    when the ``on`` was given to other hooks than the folder declares now.
+    when the ``on`` was given to other hooks than the folder declares now. An ``on``
+    given to the Claude tier alone answers ``None`` here, or :data:`STALE` when KAS
+    was turned off before it.
 
     An ``on`` saved before fingerprints existed adopts the current one here, once,
     so an existing user is not asked again; if that save fails it stays ``on`` and
@@ -469,7 +466,7 @@ def _overwrite(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
-def _claude_settings_prints(key: str) -> dict[str, str]:
+def claude_settings_prints(key: str) -> dict[str, str]:
     """The digest of each :data:`CLAUDE_SETTINGS_FILES` file *key* holds now.
 
     Read as Claude Code reads them (a link is followed), bounded
@@ -520,13 +517,22 @@ def claude_settings_consented(
 TIER_KAS = "kas"
 TIER_CLAUDE = "claude"
 
-#: The KAS fingerprint a Claude-only ``on`` records when KAS had none, so the
-#: adopt-on-first-read path of :func:`crew_choice` does not take that ``on`` as a
-#: yes to the folder's hooks. No hook scan digests to it.
-_NO_KAS_YES = "0" * 64
+#: The KAS fingerprints a Claude-only ``on`` records when KAS had no ``on``. No hook
+#: scan digests to either, so neither is ever a yes to the folder's hooks.
+#: :data:`_KAS_UNSET` keeps "no Crew choice" for KAS (kiro-cli's trust still
+#: decides); :data:`_KAS_OFF` keeps the owner's earlier KAS ``off`` (reads as
+#: :data:`STALE`, which is off).
+_KAS_UNSET = "0" * 64
+_KAS_OFF = "f" * 64
 
 
-def set_choice(folder: str | os.PathLike[str], enabled: bool, tier: str | None = None) -> str:
+def set_choice(
+    folder: str | os.PathLike[str],
+    enabled: bool,
+    tier: str | None = None,
+    *,
+    shown_claude_prints: dict[str, str] | None = None,
+) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
 
     An ``on`` covers what the folder holds now: for :data:`TIER_KAS` its hooks
@@ -534,6 +540,10 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool, tier: str | None =
     settings file (:func:`claude_settings_consented`), for ``None`` (the CLI's
     ``allow``) both. A one-tier ``on`` keeps what the other tier was already given
     and covers nothing new there. An ``off`` turns both off.
+
+    *shown_claude_prints* is what the row the owner clicked showed
+    (:func:`claude_settings_prints` when it was drawn): an ``on`` covering the
+    Claude tier is refused with :class:`ChoiceStale` when the files differ now.
 
     Raises ``ValueError`` for a folder that is not a directory or an unknown tier,
     :class:`StoreFull`, and ``OSError`` (:class:`StoreUnreadable` included) when the
@@ -551,20 +561,24 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool, tier: str | None =
             # Never evict: a dropped Crew turn-off would hand the folder back to
             # kiro-cli's trust and start its hooks again.
             raise StoreFull("the project-hooks record holds the most folders it can")
-        was_on = folders.get(key) == ON
+        before = folders.get(key)
+        was_on = before == ON
         folders[key] = ON if enabled else OFF
         doc["folders"] = folders
         prints = dict(doc.get("hook_fingerprints", {}))
         claude = dict(doc.get(_CLAUDE_PRINTS_KEY, {}))
         if enabled:
+            if tier != TIER_KAS:
+                current = claude_settings_prints(key)
+                if shown_claude_prints is not None and current != shown_claude_prints:
+                    raise ChoiceStale("the folder's Claude settings changed since they were shown")
+                claude[key] = current
+            elif not was_on:
+                claude[key] = {}
             if tier != TIER_CLAUDE:
                 prints[key] = hooks_fingerprint(key)
             elif not was_on:
-                prints[key] = _NO_KAS_YES
-            if tier != TIER_KAS:
-                claude[key] = _claude_settings_prints(key)
-            elif not was_on:
-                claude[key] = {}
+                prints[key] = _KAS_OFF if before == OFF else _KAS_UNSET
         else:
             prints.pop(key, None)
             claude.pop(key, None)

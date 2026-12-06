@@ -20,11 +20,25 @@ export type ProjectHooksMeta = {
   /** `claude` on the row for a folder's own Claude Code settings files; absent on
    *  the KAS folder-agent hooks row. The card reads back that tier's state. */
   project_hooks_tier?: unknown
+  /** On the Claude row: the settings digests it showed, sent back with Turn on. */
+  project_hooks_claude_prints?: unknown
 }
 
 /** The tier a row's card reads back: `claude` only when the row says so. */
 export function projectHooksTier(meta: ProjectHooksMeta): 'kas' | 'claude' {
   return meta.project_hooks_tier === 'claude' ? 'claude' : 'kas'
+}
+
+/** The digests a Claude row showed; `{}` for a row drawn without them, which the
+ *  gateway then refuses unless the folder has no settings file at all. */
+export function projectHooksClaudePrints(meta: ProjectHooksMeta): Record<string, string> {
+  const raw = meta.project_hooks_claude_prints
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter(
+      (e): e is [string, string] => typeof e[1] === 'string',
+    ),
+  )
 }
 
 /** The project-hooks notice row, matched on its tags and never on its words. */
