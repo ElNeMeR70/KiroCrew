@@ -957,6 +957,14 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
                     carried_settings[key] = value
             if carried_permissions:
                 carried_settings["permissions"] = carried_permissions
+            # A server a held file turned off stays off.
+            disabled = [r for k, r in hold.restrictions if k == "disabledMcpjsonServers"]
+            if disabled:
+                carried_settings["disabledMcpjsonServers"] = list(
+                    dict.fromkeys(
+                        [*(carried_settings.get("disabledMcpjsonServers") or []), *disabled]
+                    )
+                )
             options["settings"] = carried_settings
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:

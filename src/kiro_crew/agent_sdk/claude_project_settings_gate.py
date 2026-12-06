@@ -287,11 +287,19 @@ def _values(data: dict[str, Any], keys: tuple[str, ...]) -> tuple[tuple[str, str
     return tuple(found)
 
 
+#: The restriction kind for a held file's ``disabledMcpjsonServers`` names, carried
+#: inline with its deny and ask rules so a server it turned off stays off.
+DISABLED_SERVERS = "disabledMcpjsonServers"
+
+
 def _restrictions(data: dict[str, Any] | None) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    servers = data.get(DISABLED_SERVERS) if isinstance(data, dict) else None
+    if isinstance(servers, list):
+        found.extend((DISABLED_SERVERS, s) for s in servers if isinstance(s, str))
     permissions = data.get("permissions") if isinstance(data, dict) else None
     if not isinstance(permissions, dict):
-        return []
-    found: list[tuple[str, str]] = []
+        return found
     for kind in _CARRIED_KINDS:
         rules = permissions.get(kind)
         if isinstance(rules, list):
@@ -531,8 +539,8 @@ def project_settings_hold(
         except FileNotFoundError:
             pass  # a dangling link: the read below finds nothing
         except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                continue  # a link loop, as below
+            if exc.errno == errno.ELOOP or _link_loop(path):
+                continue  # a link loop, as below (Windows reports it otherwise)
             # A link through a folder this user cannot enter: Claude Code (the same
             # user) cannot read it either, so it is held and nothing is lost.
             held.append(HeldFile(tier, folder, path, (UNREADABLE,)))

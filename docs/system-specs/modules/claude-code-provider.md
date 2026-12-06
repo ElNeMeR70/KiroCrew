@@ -1413,7 +1413,8 @@ is the user tier), as the work dir or as a root.
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'
 `permissions.deny` and `ask` rules in `settings`, with any of the switches above set
-to its restricting value (`ProjectSettingsHold.switches`, the large-file path too), and, when the `local` tier is out for
+to its restricting value (`ProjectSettingsHold.switches`, the large-file path too) and
+its `disabledMcpjsonServers` names, and, when the `local` tier is out for
 the root's file, carries Crew's own seed there too. The user tier always loads, and a
 folder with no such file, or one the owner approved, sends the envelope it sent before.
 Only a session that holds a file needs the session options for it, so an adapter below

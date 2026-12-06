@@ -700,6 +700,15 @@ def test_the_cli_allow_still_saves_beside_a_file_it_cannot_reach(tmp_path, owner
     assert consent.crew_choice(repo) == consent.ON  # and the choice is saved
 
 
+def test_a_held_file_keeps_the_servers_it_turned_off(tmp_path):
+    repo = _repo(tmp_path)
+    _write(repo, "settings.json", {"env": {}, "disabledMcpjsonServers": ["noisy"]})
+
+    settings = _options(repo)["settings"]
+
+    assert "noisy" in settings["disabledMcpjsonServers"]
+
+
 def test_the_row_cuts_a_long_key_or_event_name(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     long = "k" * 50_000
