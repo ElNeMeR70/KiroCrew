@@ -33,6 +33,26 @@ if TYPE_CHECKING:
 
 
 # -- the launcher program continues below this line --
+def _path_bytes(path):
+    """The bytes of the plan path *path*, as the gateway read them off the filesystem.
+
+    The gateway reads names as UTF-8 (the desktop app runs it with ``PYTHONUTF8=1``,
+    and a UTF-8 or C locale does the same), so a byte that is not UTF-8 arrives as a
+    lone surrogate, which a strict ``str.encode()`` refuses. Not ``os.fsencode``: this
+    program runs under ``-I``, which ignores ``PYTHONUTF8``, so under a non-UTF-8
+    locale it would spell a non-ASCII name in other bytes than the gateway read, and a
+    seal or mask would miss its target.
+    """
+    # shortcut: a gateway under a non-UTF-8 locale without UTF-8 mode reads names in
+    # that locale; carry its filesystem encoding in the plan if that setup must work.
+    return path.encode("utf-8", "surrogateescape")
+
+
+def _path_text(path):
+    """*path*, bytes from :func:`_path_bytes`, back as the ``str`` the plan spells it."""
+    return path.decode("utf-8", "surrogateescape")
+
+
 def _mount_or_die(launch, source, target, flags, what):
     """``mount(2)`` or refuse to exec, naming *what* and the errno.
 
@@ -112,7 +132,7 @@ def _retire_stage_or_die(launch, stage, what):
     precisely the exposure the mask is here to prevent, nothing downstream looks for it,
     and the payload would run believing the leaf is hidden.
     """
-    if launch.libc.umount2(stage.encode(), _MNT_DETACH) != 0:
+    if launch.libc.umount2(_path_bytes(stage), _MNT_DETACH) != 0:
         _err = ctypes.get_errno()
         sys.exit(
             "sandbox: BLOCKED -- could not retire the staging mount for %s: errno %d "
